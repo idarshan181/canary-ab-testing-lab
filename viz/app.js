@@ -97,9 +97,12 @@
   $('ab-start').onclick = async () => {
     const j = await post('/api/ab/start', { weight: +$('ab-weight').value, pA: +$('ab-pa').value, pB: +$('ab-pb').value,
       split: pressed('ab-split') ? 'request' : 'user', peeking: pressed('ab-peeking') }, aScope, $('ab-error'));
-    if (j) abFilled = true;
+    if (j) { abFilled = true; renderAB(j, {}); } // the response is the new run: no stale counts until the next frame
   };
-  $('ab-aa').onclick = () => post('/api/ab/aa', { runs: 20, p: +$('ab-pa').value, weight: +$('ab-weight').value }, aScope, $('ab-error'));
+  $('ab-aa').onclick = async () => {
+    const j = await post('/api/ab/aa', { runs: 20, p: +$('ab-pa').value, weight: +$('ab-weight').value }, aScope, $('ab-error'));
+    if (j) renderTally(j.aa || {}); // reset tally now, not on the next frame
+  };
   $('ab-peeking').onclick = () => post('/api/ab/peeking', { on: !pressed('ab-peeking') }, aScope, $('ab-error'));
   $('ab-split').onclick = () => post('/api/ab/split', { split: pressed('ab-split') ? 'user' : 'request' }, aScope, $('ab-error'));
 

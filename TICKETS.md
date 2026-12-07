@@ -21,7 +21,7 @@ Run mode: two lanes. Lane A is the backend chain T1 to T8, in order. Lane B is T
 | T6 | Router on fakes | T1, T4, T5 | A | done | e61f80a |
 | T7 | Postgres store and integration test | T6 | A | done | 202458a |
 | T8 | Load generator, API, SSE, wiring | T3, T7 | A | done | c48cad7 |
-| T9 | Visualiser | T0 | B | todo | |
+| T9 | Visualiser | T0 | B | done | 193d4d9 |
 
 ## What each ticket delivers
 
@@ -65,7 +65,18 @@ Done when `make up` reports all four services healthy, `curl localhost:8014/api/
 - T8: loadgen.New(Config{BaseURL,Client,Params,Tick,MaxInflight}) Gen: Set/Stats/Run, loadgen.Draw(exp, uid). events.NewHub(): Subscribe/Publish/PublishSampled/ServeSSE. api.New(api.Config{Router,Window,Tracker,Load,Hub,Canary,WindowSeconds,SetFaults,TrafficURL,Client,Now,AAPoll}): Handler() serves /api/*, Tick(at) is the window step (only Promote/Rollback touch the routing weight), Run(ctx) = window + 1 s metrics tickers, Metrics(). /api/mode, /api/ab/start, /api/ab/aa abort a running canary or reset any other canary state to idle; /api/mode and /api/ab/start also stop the runner. pA must be in (0, 0.98], pB in (0, 1); required body fields: mode and weight, split, on. Router got OnExposure/OnConversion callbacks and its own http.Transport (default keeps 2 idle conns per host: at 3000 rps the router saturated at 350% CPU with multi-second latency; with 512 idle conns it uses about 65% CPU). abtest got Config() and Status(). Real stack at 3000 rps (6 cores, WSL): p95 about 30 ms for both versions per 10 s window (stable 29.7k requests, candidate 295 at 1%), router ~66% CPU, stable app ~26%, no drops; stepIndex 1 after ~30 s; A/B with 3000 rps reaches 3841 per variant in under 8 s (3865 A, 4035 B, 916 conversions in Postgres). /api/bucket visits use the traffic listener so they record real exposures.
 - Review (T1-T5): canary.Start returns Action `started` (not promote); canary.Abort changes only a running canary, so /api/canary/abort on an idle, complete or rolled-back canary sets weight 0 but leaves the status. abtest.Start and canary Config.Validate return errors; abtest callback runs under the tracker lock. stats.Alpha is exported; RequiredN returns 0 for an invalid domain.
 
+- T9: built in a worktree against `tests/mock/server.mjs` (port 5114, no dependencies; windows close every 2 s), merged at 5ba165e. Element ids for scripts are listed at the top of `viz/app.js`. Charts size their SVG viewBox to the element's pixels (ResizeObserver), so chart text renders at its CSS size; one chart column below 760 px. A/B inputs fill once from the first metrics frame and never from an `aa-` run.
+
 ## Review
+
+Each ticket's diff had a spec review and a standards review (reviews ran per batch: T1-T5, T6-T8, T9, each finding tied to its ticket's commit).
+
+Applied after the T1-T5 review (c6f0267, 11c7aa7, 44e4a5b, d7aea79, 53f44c6): `RequiredN` returns 0 outside its domain (pA 0.99 used to give a negative requiredN and end the test at its first look) and the API rejects pA > 0.98; `setFaults` no longer loses concurrent updates; canary config is validated and a bad step index cannot panic; a completed canary no longer flips the weight back to 100 (T8 applies the weight only on promote or rollback); abtest `Start` validates, publishes the reset verdict, and verdict events keep their order; `stats.Alpha` is the single 0.05.
+
+Applied after the T9 review (9b2f584): the rps input no longer syncs to 0, so Start load after a stop sends the real rate; chart text is at least 14 px rendered at every width; candidate orange darkened to #b45309 (white text 5:1); threshold drawn per window; lines break where a version had no requests; one accent for "just happened", ink for lasting state; dashed candidate line; SVG built with createElementNS; accessible field errors, toggles and progress bar; inspector and log visible on every tab; the mock mirrors the backend (abort, A/A needs load, returning visitors).
+- Found while driving the click flow on the real stack: Start test and Run A/A now render their POST response at once. Before, the A/A tally kept the previous run's numbers until the next metrics frame (one second), so a script, or a reader, could see a stale "20 of 20".
+- Rejected: trimming the element-id comment at the top of `viz/app.js` (it is the contract the click-flow script drives; kept and updated).
+
 
 Applied after the T6-T8 review (commits `Review: ...`):
 - router: records only when the tracker's running experiment id equals the table's (`Tracker.RunningID`); api sets the table before starting the tracker; store writes detached from the client with a 2 s timeout; store errors counted (`storeErrors`, top level of `/api/metrics`, added to PLAN.md) and logged at most every 10 s; uid cookie must match `^[A-Za-z0-9_-]{1,64}$`; proxy dial timeout 3 s and response header timeout 10 s; `router.ModeBlueGreen/ModeCanary/ModeAB`.
