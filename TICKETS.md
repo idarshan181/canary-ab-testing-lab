@@ -12,7 +12,7 @@ Run mode: two lanes. Lane A is the backend chain T1 to T8, in order. Lane B is T
 
 | # | Ticket | Blocked by | Lane | Status | Commit |
 |---|---|---|---|---|---|
-| T0 | Scaffold | none | – | todo | |
+| T0 | Scaffold | none | – | done | (this commit) |
 | T1 | Bucketing (pure) | T0 | A | todo | |
 | T2 | Statistics (pure) | T0 | A | todo | |
 | T3 | App service | T0 | A | todo | |

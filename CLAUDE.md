@@ -8,7 +8,7 @@ This is a learning project. The goal is that Darshan understands the mechanism, 
 - Put the core behind a small interface. Every external dependency (database, cache, clock, network) sits behind a seam with two adapters: the real one and an in-memory fake. Fast tests run on the fakes; integration tests use the real ones.
 - The visualiser in viz/ is scaffolding. Build it freely.
 - When a test fails, explain which rule of the algorithm was broken before proposing a fix.
-- Ports: API 8014, visualiser 5114, Postgres 5514, Redis 6314. Never use host port 5432.
+- Ports: dashboard + control API 8014, routed app traffic 9140, Postgres 5514, Lane B mock server 5114. Never use host port 5432.
 - docs/BRIEF.md was written for native Windows. This repo runs in WSL with `make`. Where the brief disagrees on shell, ports or Postgres version, this file wins.
 - This repo shares nothing with other projects. Do not import from or reference sibling folders.
 - Everything runs locally. No hosted databases or paid services.
