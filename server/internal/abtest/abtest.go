@@ -224,6 +224,13 @@ func (t *Tracker) FinishRun() bool {
 	return true
 }
 
+// Status returns Idle, Running or Done without computing statistics; the router calls it per request.
+func (t *Tracker) Status() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.status
+}
+
 // Snapshot returns the current numbers, with a z-test on the counts as they stand now.
 func (t *Tracker) Snapshot() Snapshot {
 	t.mu.Lock()
