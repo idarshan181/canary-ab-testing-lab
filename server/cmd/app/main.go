@@ -34,7 +34,8 @@ func main() {
 	h := appserver.New(appserver.Config{
 		Variant:     variant,
 		BaseLatency: time.Duration(latencyMs) * time.Millisecond,
-		Jitter:      10 * time.Millisecond,
+		Jitter:      10 * time.Millisecond, // spreads latency so p95 is stable, not a constant
+
 	})
 	if err := http.ListenAndServe(":8080", h); err != nil {
 		fatal("%v", err)

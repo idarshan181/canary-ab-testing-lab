@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -28,6 +29,7 @@ type faults struct {
 type server struct {
 	cfg    Config
 	faults atomic.Pointer[faults] // one pointer swap stores both fields together
+	setMu  sync.Mutex             // serialises read-modify-write in setFaults so no update is lost
 }
 
 // New returns the app handler. It fills in Sleep and Rand defaults.
@@ -44,8 +46,10 @@ func New(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.work(s.page))
 	mux.HandleFunc("POST /buy", s.work(s.buy))
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, map[string]string{"status": "ok"}) })
-	mux.HandleFunc("GET /admin/faults", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.faults.Load()) })
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /admin/faults", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.faults.Load()) })
 	mux.HandleFunc("POST /admin/faults", s.setFaults)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Variant", cfg.Variant)
@@ -77,7 +81,7 @@ func (s *server) page(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) buy(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"ok": true, "variant": s.cfg.Variant})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "variant": s.cfg.Variant})
 }
 
 func (s *server) setFaults(w http.ResponseWriter, r *http.Request) {
@@ -85,10 +89,14 @@ func (s *server) setFaults(w http.ResponseWriter, r *http.Request) {
 		ErrorRate      *float64 `json:"errorRate"`
 		ExtraLatencyMs *int     `json:"extraLatencyMs"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
+	s.setMu.Lock()
+	defer s.setMu.Unlock()
 	next := *s.faults.Load()
 	if in.ErrorRate != nil {
 		next.ErrorRate = *in.ErrorRate
@@ -101,7 +109,7 @@ func (s *server) setFaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.faults.Store(&next)
-	writeJSON(w, 200, &next)
+	writeJSON(w, http.StatusOK, &next)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -120,7 +128,7 @@ h1{margin:0 0 8px}p{margin:0 0 24px;color:#555}
 button{font:inherit;font-weight:600;color:#fff;background:%[2]s;border:0;border-radius:6px;padding:12px 24px;cursor:pointer}
 </style></head><body>
 <h1>Desk lamp</h1><p>Warm light, adjustable arm. $39.</p>
-<button id="buy" >%[1]s</button> <span id="msg"></span>
+<button id="buy">%[1]s</button> <span id="msg"></span>
 <script>
 document.getElementById("buy").onclick=async()=>{
 const r=await fetch("/buy",{method:"POST"});

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -135,6 +136,31 @@ func TestFaultsValidation(t *testing.T) {
 	do(h, "POST", "/admin/faults", `{"errorRate":0.25,"extraLatencyMs":7}`)
 	do(h, "POST", "/admin/faults", `{"extraLatencyMs":9}`)
 	if got := strings.TrimSpace(do(h, "GET", "/admin/faults", "").Body.String()); got != `{"errorRate":0.25,"extraLatencyMs":9}` {
+		t.Errorf("faults %q", got)
+	}
+}
+
+func TestFaultsUnknownFieldAndConcurrentUpdates(t *testing.T) {
+	h, _ := newTest("B", 0.5)
+	if rec := do(h, "POST", "/admin/faults", `{"errorRat":0.5}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("unknown field: %d", rec.Code)
+	}
+	if rec := do(h, "POST", "/admin/faults", `{"errorRate":0.5,"pad":"`+strings.Repeat("x", 5000)+`"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("oversize body: %d", rec.Code)
+	}
+	// Two writers each set one field; neither update may be lost.
+	var wg sync.WaitGroup
+	for _, body := range []string{`{"errorRate":0.25}`, `{"extraLatencyMs":7}`} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				do(h, "POST", "/admin/faults", body)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := strings.TrimSpace(do(h, "GET", "/admin/faults", "").Body.String()); got != `{"errorRate":0.25,"extraLatencyMs":7}` {
 		t.Errorf("faults %q", got)
 	}
 }
