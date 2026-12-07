@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canary and A/B testing lab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1>Canary and A/B testing lab</h1>
+    <span id="conn" class="conn" data-state="connecting">connecting</span>
+  </div>
+  <div class="load" aria-label="Load control">
+    <label>rps <input id="load-rps" type="number" min="0" max="5000" value="3000" data-field="rps"></label>
+    <label>users <input id="load-users" type="number" min="100" max="99999" value="20000" data-field="users"></label>
+    <button id="load-start" class="btn primary">Start load</button>
+    <button id="load-stop" class="btn">Stop load</button>
+    <div class="stat"><span class="k">sent</span><span id="load-sent" class="num">0</span></div>
+    <div class="stat"><span class="k">dropped</span><span id="load-dropped" class="num">0</span></div>
+    <span id="load-error" class="err" role="alert"></span>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="bluegreen" aria-selected="false">Blue-green</button>
+  <button role="tab" data-tab="canary" aria-selected="true">Canary</button>
+  <button role="tab" data-tab="ab" aria-selected="false">A/B test</button>
+</nav>
+
+<section class="traffic" aria-label="Traffic">
+  <div class="traffic-head">
+    <div><span class="k">mode</span> <strong id="traffic-mode">-</strong></div>
+    <div class="big"><span id="traffic-weight" class="weight">0%</span> <span class="k">to candidate</span></div>
+  </div>
+  <div id="traffic-bar" class="bar">
+    <div id="seg-stable" class="seg stable"><span>stable (A)</span></div>
+    <div id="seg-cand" class="seg cand"><span>candidate (B)</span></div>
+    <div id="dots" class="dots" aria-hidden="true"></div>
+  </div>
+</section>
+
+<main>
+<!-- Blue-green -->
+<section id="panel-bluegreen" class="panel" data-panel="bluegreen" hidden>
+  <h2>Blue-green</h2>
+  <p class="hint">All traffic goes to one side. Flip is instant and all or nothing.</p>
+  <div class="row">
+    <button id="bg-stable" class="btn">All to stable</button>
+    <button id="bg-flip" class="btn primary">Flip to candidate</button>
+    <span id="bg-error" class="err" role="alert"></span>
+  </div>
+</section>
+
+<!-- Canary -->
+<section id="panel-canary" class="panel" data-panel="canary">
+  <div class="panel-head">
+    <h2>Canary</h2>
+    <span id="canary-status" class="pill" data-status="idle">idle</span>
+  </div>
+  <div class="ladder-wrap">
+    <ol id="ladder" class="ladder"></ol>
+    <div class="pipswrap"><span class="k">held windows</span> <span id="pips" class="pips"></span></div>
+  </div>
+  <div class="row">
+    <button id="start-canary" class="btn primary">Start canary</button>
+    <button id="abort-canary" class="btn">Abort</button>
+    <button id="fault-errors" class="btn toggle" aria-pressed="false">5% candidate errors</button>
+    <button id="fault-latency" class="btn toggle" aria-pressed="false">+100 ms candidate latency</button>
+    <span id="canary-error" class="err" role="alert"></span>
+  </div>
+  <div class="charts">
+    <figure><figcaption>Error rate, last 30 windows</figcaption><svg id="chart-err" viewBox="0 0 360 190" role="img" aria-label="Error rate chart"></svg></figure>
+    <figure><figcaption>p95 latency (ms), last 30 windows</figcaption><svg id="chart-p95" viewBox="0 0 360 190" role="img" aria-label="p95 latency chart"></svg></figure>
+  </div>
+  <div class="legend"><span class="sw stable"></span> stable <span class="sw cand"></span> candidate <span class="sw thr"></span> rollback threshold</div>
+  <h3>Events</h3>
+  <ul id="log" class="log"></ul>
+</section>
+
+<!-- A/B -->
+<section id="panel-ab" class="panel" data-panel="ab" hidden>
+  <div class="panel-head">
+    <h2>A/B test</h2>
+    <span id="ab-status" class="pill" data-status="idle">idle</span>
+  </div>
+  <div class="variants">
+    <div class="variant" data-variant="A">
+      <div class="shop"><div class="lamp">Desk lamp</div><span class="shopbtn a">Buy now</span></div>
+      <div class="vname">A (stable)</div>
+      <dl>
+        <div><dt>users</dt><dd id="ab-na" class="num">0</dd></div>
+        <div><dt>conversions</dt><dd id="ab-xa" class="num">0</dd></div>
+        <div><dt>rate</dt><dd id="ab-ra" class="num">0%</dd></div>
+      </dl>
+    </div>
+    <div class="variant" data-variant="B">
+      <div class="shop"><div class="lamp">Desk lamp</div><span class="shopbtn b">Get yours today</span></div>
+      <div class="vname">B (candidate)</div>
+      <dl>
+        <div><dt>users</dt><dd id="ab-nb" class="num">0</dd></div>
+        <div><dt>conversions</dt><dd id="ab-xb" class="num">0</dd></div>
+        <div><dt>rate</dt><dd id="ab-rb" class="num">0%</dd></div>
+      </dl>
+    </div>
+  </div>
+
+  <div class="verdict-row">
+    <span id="verdict" class="verdict" data-verdict="Not enough data">Not enough data</span>
+    <span class="k">z <b id="ab-z">0</b> · p <b id="ab-p">1</b> · lift <b id="ab-lift">0</b></span>
+  </div>
+
+  <figure class="lift">
+    <figcaption>Lift (B minus A) with 95% confidence interval</figcaption>
+    <svg id="lift-chart" viewBox="0 0 360 100" role="img" aria-label="Lift chart">
+      <line id="lift-axis" x1="10" x2="350" y1="50" y2="50" class="axis"/>
+      <line id="lift-zero" x1="180" x2="180" y1="14" y2="74" class="zero"/>
+      <rect id="lift-ci" x="0" y="42" width="1" height="16" rx="3" class="ci"/>
+      <circle id="lift-pt" cx="0" cy="50" r="7" class="pt"/>
+      <text id="lift-tmin" x="10" y="96" class="tick"></text>
+      <text id="lift-t0" x="180" y="96" text-anchor="middle" class="tick">0</text>
+      <text id="lift-tmax" x="350" y="96" text-anchor="end" class="tick"></text>
+    </svg>
+    <div id="lift-text" class="k"></div>
+  </figure>
+
+  <div class="progress-wrap">
+    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="progress"><div id="progress-fill" class="fill"></div></div>
+    <div class="k"><b id="progress-text">0</b> of <b id="required-n">3,841</b> per variant</div>
+  </div>
+
+  <div class="controls">
+    <label>pA <input id="ab-pa" type="number" step="0.01" min="0" max="1" value="0.10" data-field="pA"></label>
+    <label>pB <input id="ab-pb" type="number" step="0.01" min="0" max="1" value="0.12" data-field="pB"></label>
+    <label>weight <input id="ab-weight" type="number" step="1" min="1" max="99" value="50" data-field="weight"></label>
+    <button id="ab-peeking" class="btn toggle" aria-pressed="false" data-field="peeking">Peeking: off</button>
+    <button id="ab-split" class="btn toggle" aria-pressed="false" data-split="user" data-field="split">Split by: user</button>
+  </div>
+  <div class="row">
+    <button id="ab-start" class="btn primary">Start test</button>
+    <button id="ab-aa" class="btn">Run A/A ×20</button>
+    <span id="ab-error" class="err" role="alert"></span>
+  </div>
+  <div id="aa-tally" class="tally" data-runs-done="0">Run A/A ×20 to see the tally</div>
+
+  <h3>User inspector</h3>
+  <div class="row">
+    <label>uid <input id="inspect-uid" type="text" value="u00042" data-field="uid"></label>
+    <button id="inspect-btn" class="btn">Inspect</button>
+    <button id="inspect-visit" class="btn">Visit 10 times</button>
+    <span id="inspect-error" class="err" role="alert"></span>
+  </div>
+  <dl id="inspect-out" class="inspect">
+    <div><dt>hash</dt><dd id="inspect-hash" class="num">-</dd></div>
+    <div><dt>bucket</dt><dd id="inspect-bucket" class="num">-</dd></div>
+    <div><dt>weight</dt><dd id="inspect-weight" class="num">-</dd></div>
+    <div><dt>variant</dt><dd id="inspect-variant" class="num">-</dd></div>
+  </dl>
+  <div id="inspect-chips" class="chips" aria-label="Variants seen in visits"></div>
+</section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
