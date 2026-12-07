@@ -15,7 +15,7 @@ Run mode: two lanes. Lane A is the backend chain T1 to T8, in order. Lane B is T
 | T0 | Scaffold | none | – | done | a801d61 |
 | T1 | Bucketing (pure) | T0 | A | done | 2343347 |
 | T2 | Statistics (pure) | T0 | A | done | 081b55f |
-| T3 | App service | T0 | A | todo | |
+| T3 | App service | T0 | A | done | beaf066 |
 | T4 | Window recorder and canary rule | T0 | A | todo | |
 | T5 | A/B tracker and A/A tally | T2 | A | todo | |
 | T6 | Router on fakes | T1, T4, T5 | A | todo | |
@@ -57,5 +57,6 @@ Done when `make up` reports all four services healthy, `curl localhost:8014/api/
 
 - T1: bucket.Hash(exp, uid) uint32, bucket.Bucket(exp, uid) int, bucket.Assign(exp, uid, weight) (variant, hash, bucket); B when bucket < weight.
 - T2: stats.ZTest(nA,xA,nB,xB) Result (fields NA,XA,NB,XB,RateA,RateB,Lift=RateB-RateA,Z,P,CILow,CIHigh), stats.RequiredN(baseline,mde,alpha,power) int, stats.Verdict(r, requiredN) string; consts stats.NotEnoughData/BWins/AWins/NoDifference.
+- T3: appserver.New(appserver.Config{Variant,BaseLatency,Jitter,Sleep,Rand}) http.Handler; Sleep/Rand nil default to time.Sleep/rand.Float64. POST /admin/faults {errorRate,extraLatencyMs}: omitted fields keep value, invalid is 400 (plain text); X-Variant set on every response incl. /health. cmd/app reads VARIANT (A|B, required), BASE_LATENCY_MS (default 20), jitter fixed +/-10 ms.
 
 ## Review
