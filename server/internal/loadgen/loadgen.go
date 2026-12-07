@@ -16,18 +16,22 @@ import (
 
 // Params is what the generator needs to know about the current experiment, read on every visit.
 type Params struct {
-	Mode         string // visits convert only in "ab"
+	Convert      bool // visits convert (POST /buy) only while an A/B experiment is routing
 	ExperimentID string
 	PA, PB       float64
 }
 
-// Config sets up a Gen. Client, Tick and MaxInflight have defaults.
+// Config sets up a Gen. Everything but BaseURL and Params has a default; Ticks and Intn are test seams.
 type Config struct {
 	BaseURL     string
 	Client      *http.Client
 	Params      func() Params
 	Tick        time.Duration
 	MaxInflight int
+	// Ticks replaces the real ticker; the time sent on it is the clock Run measures the rate by.
+	Ticks <-chan time.Time
+	// Intn picks a user index in [0, n); default math/rand/v2.
+	Intn func(n int) int
 }
 
 // Stats is the "load" block of GET /api/metrics.
@@ -47,6 +51,7 @@ type Gen struct {
 	sent     atomic.Int64
 	dropped  atomic.Int64
 	inflight atomic.Int64
+	visits   sync.WaitGroup
 }
 
 // New returns a stopped Gen with 20,000 users.
@@ -56,6 +61,9 @@ func New(cfg Config) *Gen {
 	}
 	if cfg.MaxInflight == 0 {
 		cfg.MaxInflight = 1000
+	}
+	if cfg.Intn == nil {
+		cfg.Intn = rand.IntN
 	}
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{
@@ -80,17 +88,28 @@ func (g *Gen) Stats() Stats {
 	return Stats{RPS: g.rps, Users: g.users, Sent: g.sent.Load(), Dropped: g.dropped.Load()}
 }
 
+// Wait blocks until every started visit has finished. Run does not wait: stopping must be quick.
+func (g *Gen) Wait() { g.visits.Wait() }
+
 // Run starts visits until ctx ends.
 func (g *Gen) Run(ctx context.Context) {
-	ticker := time.NewTicker(g.cfg.Tick)
-	defer ticker.Stop()
-	last := time.Now()
+	ticks := g.cfg.Ticks
+	if ticks == nil {
+		ticker := time.NewTicker(g.cfg.Tick)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
+	var last time.Time
 	carry := 0.0
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticker.C:
+		case now := <-ticks:
+			if last.IsZero() { // the first tick only sets the clock
+				last = now
+				continue
+			}
 			// Count elapsed time, not ticks, so a late tick does not lower the rate.
 			g.mu.Lock()
 			rps, users := g.rps, g.users
@@ -106,13 +125,16 @@ func (g *Gen) Run(ctx context.Context) {
 				}
 				g.inflight.Add(1)
 				g.sent.Add(1)
-				go g.visit(ctx, fmt.Sprintf("u%05d", rand.IntN(users)+1))
+				g.visits.Add(1)
+				// A visit outlives Run: stopping the load must not cancel a POST /buy half way.
+				go g.visit(context.WithoutCancel(ctx), fmt.Sprintf("u%05d", g.cfg.Intn(users)+1))
 			}
 		}
 	}
 }
 
 func (g *Gen) visit(ctx context.Context, uid string) {
+	defer g.visits.Done()
 	defer g.inflight.Add(-1)
 	resp, err := g.do(ctx, http.MethodGet, "/", uid)
 	if err != nil {
@@ -120,7 +142,7 @@ func (g *Gen) visit(ctx context.Context, uid string) {
 	}
 	variant := resp.Header.Get("X-Variant")
 	p := g.cfg.Params()
-	if p.Mode != "ab" || (variant != "A" && variant != "B") {
+	if !p.Convert || (variant != "A" && variant != "B") {
 		return
 	}
 	rate := p.PA

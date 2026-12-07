@@ -4,6 +4,7 @@ package events
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -46,33 +47,45 @@ func (h *Hub) Subscribe() (<-chan Event, func()) {
 	}
 }
 
-// Publish sends an event to every subscriber whose buffer has room.
-func (h *Hub) Publish(typ string, data any) {
+// Subscribers is the number of open subscriptions.
+func (h *Hub) Subscribers() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.publishLocked(typ, data)
+	return len(h.subs)
+}
+
+// Publish sends an event to every subscriber whose buffer has room.
+func (h *Hub) Publish(typ string, data any) {
+	if h.Subscribers() == 0 {
+		return
+	}
+	h.send(typ, data)
 }
 
 // PublishSampled is Publish, but at most one event per type every SampleEvery.
 func (h *Hub) PublishSampled(typ string, data any) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	now := h.Now()
-	if last, ok := h.last[typ]; ok && now.Sub(last) < h.SampleEvery {
-		return
+	last, seen := h.last[typ]
+	skip := len(h.subs) == 0 || (seen && now.Sub(last) < h.SampleEvery)
+	if !skip {
+		h.last[typ] = now
 	}
-	h.last[typ] = now
-	h.publishLocked(typ, data)
+	h.mu.Unlock()
+	if !skip {
+		h.send(typ, data)
+	}
 }
 
-func (h *Hub) publishLocked(typ string, data any) {
-	if len(h.subs) == 0 {
-		return
-	}
+// send marshals outside the lock, then fans out under it.
+func (h *Hub) send(typ string, data any) {
 	b, err := json.Marshal(data)
 	if err != nil {
+		log.Printf("events: cannot marshal %s event: %v", typ, err)
 		return
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	for ch := range h.subs {
 		select {
 		case ch <- Event{typ, b}:
@@ -81,8 +94,9 @@ func (h *Hub) publishLocked(typ string, data any) {
 	}
 }
 
-// ServeSSE streams events to one client, starting with first.
-func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request, first Event) {
+// ServeSSE streams events to one client. It subscribes first and then calls first for the opening
+// frame, so no event published in between is missed.
+func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request, first func() Event) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -93,7 +107,7 @@ func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request, first Event) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	write := func(e Event) { fmt.Fprintf(w, "event: %s\ndata: %s\n\n", e.Type, e.Data); fl.Flush() }
-	write(first)
+	write(first())
 	keep := time.NewTicker(h.KeepAlive)
 	defer keep.Stop()
 	for {

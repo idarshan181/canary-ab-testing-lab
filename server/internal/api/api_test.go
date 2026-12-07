@@ -79,8 +79,8 @@ func TestValidation(t *testing.T) {
 		{"not an object", "/api/mode", `[1]`, ""},
 		{"pA 1.5", "/api/ab/start", `{"pA":1.5}`, "pA"},
 		{"pA 0.99", "/api/ab/start", `{"pA":0.99}`, "pA"},
-		{"pB 1", "/api/ab/start", `{"pB":1}`, "pB"},
-		{"pB 0", "/api/ab/start", `{"pB":0}`, "pB"},
+		{"pB 1.5", "/api/ab/start", `{"pB":1.5}`, "pB"},
+		{"pB -0.1", "/api/ab/start", `{"pB":-0.1}`, "pB"},
 		{"ab weight 0", "/api/ab/start", `{"weight":0}`, "weight"},
 		{"ab split x", "/api/ab/start", `{"split":"x"}`, "split"},
 		{"aa p 0.99", "/api/ab/aa", `{"p":0.99}`, "p"},
@@ -148,8 +148,11 @@ ab.aa ab.aa.running ab.aa.runsWanted ab.aa.runsDone ab.aa.peekFalseWinners ab.aa
 			t.Errorf("missing %s", k)
 		}
 	}
-	if !strings.Contains(e.get("/api/metrics").Body.String(), `"windows":[]`) {
-		t.Error("windows must be an empty array, not null")
+	if body := e.get("/api/metrics").Body.String(); !strings.Contains(body, `"windows":[]`) || strings.Contains(body, "null") {
+		t.Errorf("fresh metrics must have empty arrays and no null: %s", body)
+	}
+	if !got["storeErrors"] {
+		t.Error("missing storeErrors")
 	}
 }
 
@@ -370,9 +373,39 @@ func TestABStartStopsAA(t *testing.T) {
 	e := newEnv(t)
 	e.post("/api/ab/aa", `{"runs":5}`)
 	e.post("/api/ab/start", `{"experimentId":"manual"}`)
-	time.Sleep(50 * time.Millisecond)
+	e.s.aaWG.Wait() // the runner has exited, so it can no longer replace the experiment
 	m := e.s.Metrics()
 	if m.AB.AA.Running || m.AB.ExperimentID != "manual" || m.Routing.ExperimentID != "manual" {
 		t.Errorf("%+v %+v", m.AB, m.Routing)
+	}
+}
+
+func TestAbortLogsOnlyWhenRunning(t *testing.T) {
+	e := newEnv(t)
+	ch, cancel := e.hub.Subscribe()
+	defer cancel()
+	rec := e.post("/api/canary/abort", "")
+	if rec.Code != http.StatusOK || len(ch) != 0 {
+		t.Errorf("idle abort: code %d, %d events", rec.Code, len(ch))
+	}
+	e.post("/api/canary/start", "")
+	for len(ch) > 0 {
+		<-ch
+	}
+	e.post("/api/canary/abort", "")
+	if ev := <-ch; ev.Type != "log" || !strings.Contains(string(ev.Data), "Canary aborted") {
+		t.Errorf("running abort event: %+v", ev)
+	}
+	if e.s.Metrics().Canary.Status != canary.Aborted || e.s.Metrics().Routing.Weight != 0 {
+		t.Errorf("%+v", e.s.Metrics().Canary)
+	}
+}
+
+func TestWindowTimestampWholeSecondsUTC(t *testing.T) {
+	e := newEnv(t)
+	e.s.Tick(time.Date(2026, 12, 7, 14, 2, 10, 987654321, time.FixedZone("x", 3600)))
+	at := e.s.Metrics().Canary.Windows[0].At
+	if at.Nanosecond() != 0 || at.Location() != time.UTC {
+		t.Errorf("at = %v", at)
 	}
 }

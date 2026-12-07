@@ -38,6 +38,33 @@ func TestSampling(t *testing.T) {
 	}
 }
 
+// waitSubscribers polls until the hub has n subscribers.
+func waitSubscribers(t *testing.T, h *Hub, n int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for h.Subscribers() != n {
+		if time.Now().After(deadline) {
+			t.Fatalf("subscribers = %d, want %d", h.Subscribers(), n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestSSEDisconnectUnsubscribes(t *testing.T) {
+	h := NewHub()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeSSE(w, r, func() Event { return Event{Type: "metrics", Data: []byte(`{}`)} })
+	}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitSubscribers(t, h, 1)
+	resp.Body.Close()
+	waitSubscribers(t, h, 0)
+}
+
 func TestUnsubscribe(t *testing.T) {
 	h := NewHub()
 	_, cancel := h.Subscribe()
@@ -48,7 +75,7 @@ func TestUnsubscribe(t *testing.T) {
 func TestServeSSE(t *testing.T) {
 	h := NewHub()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.ServeSSE(w, r, Event{Type: "metrics", Data: []byte(`{"a":1}`)})
+		h.ServeSSE(w, r, func() Event { return Event{Type: "metrics", Data: []byte(`{"a":1}`)} })
 	}))
 	defer srv.Close()
 	resp, err := http.Get(srv.URL)
@@ -67,7 +94,7 @@ func TestServeSSE(t *testing.T) {
 	if strings.Join(lines, "|") != `event: metrics|data: {"a":1}` {
 		t.Errorf("first frame %v", lines)
 	}
-	time.Sleep(20 * time.Millisecond) // subscriber registered
+	waitSubscribers(t, h, 1)
 	h.Publish("log", map[string]string{"message": "hi"})
 	for sc.Scan() {
 		if sc.Text() == "event: log" {

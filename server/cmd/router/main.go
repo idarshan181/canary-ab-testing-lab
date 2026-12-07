@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"canarylab/internal/abtest"
@@ -25,8 +27,13 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		resp, err := http.Get("http://127.0.0.1:9000/api/health")
-		if err != nil || resp.StatusCode != http.StatusOK {
+		client := &http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Get("http://127.0.0.1:9000/api/health")
+		if err != nil {
+			os.Exit(1)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -42,7 +49,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	st, err := connectStore(ctx, cfg.DatabaseURL)
@@ -74,7 +81,7 @@ func run() error {
 		BaseURL: "http://127.0.0.1:8080",
 		Params: func() loadgen.Params {
 			t, c := rt.Table(), tracker.Config()
-			return loadgen.Params{Mode: t.Mode, ExperimentID: t.ExperimentID, PA: c.PA, PB: c.PB}
+			return loadgen.Params{Convert: t.Mode == router.ModeAB, ExperimentID: t.ExperimentID, PA: c.PA, PB: c.PB}
 		},
 	})
 
@@ -97,7 +104,7 @@ func run() error {
 	go srv.Run(ctx)
 
 	// No write timeout: SSE streams stay open.
-	traffic := &http.Server{Addr: ":8080", Handler: rt, ReadHeaderTimeout: 5 * time.Second}
+	traffic := &http.Server{Addr: ":8080", Handler: rt, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	control := &http.Server{Addr: ":9000", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	errc := make(chan error, 2)
 	go func() { errc <- traffic.ListenAndServe() }()
@@ -108,8 +115,11 @@ func run() error {
 	case <-ctx.Done():
 		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		traffic.Shutdown(shutdown)
-		control.Shutdown(shutdown)
+		for _, srv := range []*http.Server{traffic, control} {
+			if err := srv.Shutdown(shutdown); err != nil {
+				log.Printf("shutdown %s: %v", srv.Addr, err)
+			}
+		}
 		return nil
 	}
 }

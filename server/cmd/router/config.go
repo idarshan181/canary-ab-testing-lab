@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type config struct {
@@ -27,6 +29,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 	if c.DatabaseURL = getenv("DATABASE_URL"); c.DatabaseURL == "" {
 		return c, fmt.Errorf("DATABASE_URL is required")
 	}
+	// Parse now: a malformed URL is a config error, not something to retry for 15 s.
+	if _, err := pgxpool.ParseConfig(c.DatabaseURL); err != nil {
+		return c, fmt.Errorf("DATABASE_URL is not a valid Postgres URL: %w", err)
+	}
 	if c.WindowSeconds, err = intVar(getenv, "WINDOW_SECONDS", 10); err != nil {
 		return c, err
 	}
@@ -39,8 +45,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 
 func urlVar(getenv func(string) string, name string) (*url.URL, error) {
 	u, err := url.Parse(getenv(name))
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("%s must be a URL like http://host:8080, got %q", name, getenv(name))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("%s must be an http or https URL like http://host:8080, got %q", name, getenv(name))
 	}
 	return u, nil
 }

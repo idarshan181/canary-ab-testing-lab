@@ -3,10 +3,11 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"sync"
@@ -75,6 +76,8 @@ type Metrics struct {
 	Faults  Faults          `json:"faults"`
 	Canary  CanaryBlock     `json:"canary"`
 	AB      abtest.Snapshot `json:"ab"`
+	// StoreErrors counts failed exposure and conversion writes (see router.Router.StoreErrors).
+	StoreErrors int64 `json:"storeErrors"`
 }
 
 // Server holds the control-plane state. mu guards everything below it and serialises
@@ -88,6 +91,10 @@ type Server struct {
 	faults   Faults
 	usedIDs  map[string]bool
 	aaCancel context.CancelFunc
+
+	aaWG sync.WaitGroup // the A/A goroutine; tests wait on it
+
+	faultsMu sync.Mutex // one setFaults at a time, held across the call to the candidate
 }
 
 // New returns a Server. Missing Now, Client and AAPoll get defaults.
@@ -108,9 +115,9 @@ func New(cfg Config) *Server {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string]string{"status": "ok"})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("GET /api/metrics", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, s.Metrics()) })
+	mux.HandleFunc("GET /api/metrics", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, http.StatusOK, s.Metrics()) })
 	mux.HandleFunc("GET /api/events", s.serveEvents)
 	mux.HandleFunc("GET /api/bucket", s.bucket)
 	mux.HandleFunc("POST /api/mode", s.mode)
@@ -151,7 +158,7 @@ func (s *Server) log(format string, args ...any) {
 // Tick closes the window, runs the canary rule on it and acts on the decision.
 // Windows close in every mode so the charts show traffic; only a running canary acts.
 func (s *Server) Tick(at time.Time) {
-	w := s.cfg.Window.Close(at.UTC())
+	w := s.cfg.Window.Close(at.UTC().Truncate(time.Second))
 	s.mu.Lock()
 	st, d := canary.Evaluate(s.cfg.Canary, s.cst, w)
 	s.cst = st
@@ -182,14 +189,14 @@ func (s *Server) Tick(at time.Time) {
 func (s *Server) Metrics() Metrics {
 	s.mu.Lock()
 	cb := CanaryBlock{
-		Status: s.cst.Status, Ladder: s.cfg.Canary.Ladder, StepIndex: s.cst.StepIndex, Held: s.cst.Held,
+		Status: s.cst.Status, Ladder: append([]int{}, s.cfg.Canary.Ladder...), StepIndex: s.cst.StepIndex, Held: s.cst.Held,
 		HoldWindows: s.cfg.Canary.HoldWindows, MinRequests: s.cfg.Canary.MinRequests, WindowSecs: s.cfg.WindowSeconds,
 		ErrMargin: s.cfg.Canary.ErrMargin, P95Factor: s.cfg.Canary.P95Factor,
 		Windows: append([]WindowEntry{}, s.windows...),
 	}
 	faults := s.faults
 	s.mu.Unlock()
-	return Metrics{Routing: s.cfg.Router.Table(), Load: s.cfg.Load.Stats(), Faults: faults, Canary: cb, AB: s.abSnapshot()}
+	return Metrics{Routing: s.cfg.Router.Table(), Load: s.cfg.Load.Stats(), Faults: faults, Canary: cb, AB: s.abSnapshot(), StoreErrors: s.cfg.Router.StoreErrors()}
 }
 
 // abSnapshot fills in the defaults and the live split for an experiment that was never started.
@@ -204,14 +211,19 @@ func (s *Server) abSnapshot() abtest.Snapshot {
 }
 
 func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
-	b, _ := json.Marshal(s.Metrics())
-	s.cfg.Hub.ServeSSE(w, r, events.Event{Type: "metrics", Data: b})
+	s.cfg.Hub.ServeSSE(w, r, func() events.Event {
+		b, err := json.Marshal(s.Metrics())
+		if err != nil {
+			log.Printf("api: cannot marshal metrics: %v", err)
+		}
+		return events.Event{Type: "metrics", Data: b}
+	})
 }
 
 // stopCanaryLocked aborts a running canary, or resets any other canary state to idle so the ladder display clears.
 func (s *Server) stopCanaryLocked() {
 	if s.cst.Status == canary.Running {
-		s.cst, _ = canary.Abort(s.cst)
+		s.cst, _ = canary.Abort(s.cst) // the Decision only repeats weight 0, which the caller sets
 		s.log("Canary aborted")
 		return
 	}
@@ -229,7 +241,7 @@ func (s *Server) stopAALocked() {
 
 func (s *Server) mode(w http.ResponseWriter, r *http.Request) {
 	p := newParser(r)
-	mode := p.str("mode", "", "bluegreen", "canary")
+	mode := p.str("mode", "", router.ModeBlueGreen, router.ModeCanary)
 	if !p.has("mode") {
 		p.fail("mode", "mode is required")
 	}
@@ -237,7 +249,7 @@ func (s *Server) mode(w http.ResponseWriter, r *http.Request) {
 	if !p.has("weight") {
 		p.fail("weight", "weight is required")
 	}
-	if p.err == nil && mode == "bluegreen" && weight != 0 && weight != 100 {
+	if p.err == nil && mode == router.ModeBlueGreen && weight != 0 && weight != 100 {
 		p.fail("weight", "bluegreen takes weight 0 or 100")
 	}
 	if p.done(w) {
@@ -252,7 +264,7 @@ func (s *Server) mode(w http.ResponseWriter, r *http.Request) {
 	t.Mode, t.Weight = mode, weight
 	s.cfg.Router.SetTable(t)
 	s.log("Mode %s, weight %d%%", mode, weight)
-	writeJSON(w, 200, t)
+	writeJSON(w, http.StatusOK, t)
 }
 
 func (s *Server) canaryStart(w http.ResponseWriter, r *http.Request) {
@@ -263,23 +275,26 @@ func (s *Server) canaryStart(w http.ResponseWriter, r *http.Request) {
 	s.cfg.Tracker.Stop()
 	s.stopAALocked()
 	t := s.cfg.Router.Table()
-	t.Mode, t.Weight = "canary", d.Weight
+	t.Mode, t.Weight = router.ModeCanary, d.Weight
 	s.cfg.Router.SetTable(t)
 	s.log("%s", d.Message)
-	writeJSON(w, 200, t)
+	writeJSON(w, http.StatusOK, t)
 }
 
 func (s *Server) canaryAbort(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cst, _ = canary.Abort(s.cst)
+	wasRunning := s.cst.Status == canary.Running
+	s.cst, _ = canary.Abort(s.cst) // weight 0 is set on the table below
 	t := s.cfg.Router.Table()
-	if t.Mode == "canary" {
+	if t.Mode == router.ModeCanary {
 		t.Weight = 0
 		s.cfg.Router.SetTable(t)
 	}
-	s.log("Canary aborted")
-	writeJSON(w, 200, t)
+	if wasRunning {
+		s.log("Canary aborted")
+	}
+	writeJSON(w, http.StatusOK, t)
 }
 
 func (s *Server) abStart(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +302,7 @@ func (s *Server) abStart(w http.ResponseWriter, r *http.Request) {
 	id := p.str("experimentId", "exp-"+strconv.FormatInt(s.cfg.Now().UnixMilli(), 10))
 	weight := p.integer("weight", 1, 99, 50)
 	pA := p.prob("pA", 0.98, 0.10)
-	pB := p.prob("pB", 0.999999, 0.12)
+	pB := p.float("pB", 0, 1, 0.12)
 	split := p.str("split", "user", "user", "request")
 	peeking := p.boolean("peeking", false)
 	if p.done(w) {
@@ -296,7 +311,7 @@ func (s *Server) abStart(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.usedIDs[id] {
-		writeErr(w, 400, "experimentId", "experimentId was already used in this process")
+		writeErr(w, http.StatusBadRequest, "experimentId", "experimentId was already used in this process")
 		return
 	}
 	// Field checks above match Start's own, so this only fires if they drift apart.
@@ -310,9 +325,9 @@ func (s *Server) abStart(w http.ResponseWriter, r *http.Request) {
 	if p.has("peeking") {
 		s.cfg.Tracker.SetPeeking(peeking)
 	}
-	s.cfg.Router.SetTable(router.Table{Mode: "ab", Weight: weight, ExperimentID: id, Split: split})
+	s.cfg.Router.SetTable(router.Table{Mode: router.ModeAB, Weight: weight, ExperimentID: id, Split: split})
 	s.log("A/B test %s started: weight %d%%, pA %g, pB %g, split %s", id, weight, pA, pB, split)
-	writeJSON(w, 200, s.abSnapshot())
+	writeJSON(w, http.StatusOK, s.abSnapshot())
 }
 
 func (s *Server) abSplit(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +345,7 @@ func (s *Server) abSplit(w http.ResponseWriter, r *http.Request) {
 	t.Split = split
 	s.cfg.Router.SetTable(t)
 	s.log("Split by %s", split)
-	writeJSON(w, 200, t)
+	writeJSON(w, http.StatusOK, t)
 }
 
 func (s *Server) abPeeking(w http.ResponseWriter, r *http.Request) {
@@ -343,74 +358,7 @@ func (s *Server) abPeeking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.Tracker.SetPeeking(on)
-	writeJSON(w, 200, s.abSnapshot())
-}
-
-func (s *Server) abAA(w http.ResponseWriter, r *http.Request) {
-	p := newParser(r)
-	runs := p.integer("runs", 1, 100, 20)
-	rate := p.prob("p", 0.98, 0.10)
-	weight := p.integer("weight", 1, 99, 50)
-	if p.done(w) {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stopAALocked()
-	s.stopCanaryLocked()
-	ctx, cancel := context.WithCancel(context.Background())
-	s.aaCancel = cancel
-	s.cfg.Tracker.StartAA(runs)
-	go s.runAA(ctx, runs, rate, weight)
-	s.log("A/A: %d runs at p %g, weight %d%%", runs, rate, weight)
-	writeJSON(w, 200, s.abSnapshot())
-}
-
-// runAA runs experiments back to back with pA = pB. Each one needs load to reach its sample size.
-func (s *Server) runAA(ctx context.Context, runs int, rate float64, weight int) {
-	stamp := s.cfg.Now().Unix()
-	for k := 1; k <= runs; k++ {
-		id := fmt.Sprintf("aa-%d-%d", stamp, k)
-		s.mu.Lock()
-		if ctx.Err() != nil { // cancelled while waiting for the lock
-			s.mu.Unlock()
-			return
-		}
-		s.usedIDs[id] = true
-		if err := s.cfg.Tracker.Start(abtest.Config{ID: id, Weight: weight, PA: rate, PB: rate, Split: "user"}); err != nil {
-			s.mu.Unlock()
-			s.log("A/A stopped: %v", err)
-			return
-		}
-		s.cfg.Router.SetTable(router.Table{Mode: "ab", Weight: weight, ExperimentID: id, Split: "user"})
-		s.mu.Unlock()
-
-		for s.cfg.Tracker.Status() != abtest.Done {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(s.cfg.AAPoll):
-			}
-		}
-		snap := s.cfg.Tracker.Snapshot()
-		s.mu.Lock()
-		if ctx.Err() != nil {
-			s.mu.Unlock()
-			return
-		}
-		s.cfg.Tracker.FinishRun()
-		s.mu.Unlock()
-		s.log("A/A run %d of %d: peek %s, fixed %s", k, runs, orNone(snap.PeekVerdict), snap.FixedVerdict)
-	}
-	aa := s.cfg.Tracker.Snapshot().AA
-	s.log("A/A done: peeking %d of %d false winners, fixed N %d of %d", aa.PeekFalseWinners, aa.RunsDone, aa.FixedFalseWinners, aa.RunsDone)
-}
-
-func orNone(v string) string {
-	if v == "" {
-		return "none"
-	}
-	return v
+	writeJSON(w, http.StatusOK, s.abSnapshot())
 }
 
 func (s *Server) load(w http.ResponseWriter, r *http.Request) {
@@ -425,11 +373,15 @@ func (s *Server) load(w http.ResponseWriter, r *http.Request) {
 	if rps != cur.RPS {
 		s.log("Load %d rps, %d users", rps, users)
 	}
-	writeJSON(w, 200, s.cfg.Load.Stats())
+	writeJSON(w, http.StatusOK, s.cfg.Load.Stats())
 }
 
 func (s *Server) setFaults(w http.ResponseWriter, r *http.Request) {
 	p := newParser(r)
+	// faultsMu makes read, forward and store one step, so two requests cannot overwrite each
+	// other's omitted fields. s.mu is not held over the network call: Tick needs it.
+	s.faultsMu.Lock()
+	defer s.faultsMu.Unlock()
 	s.mu.Lock()
 	cur := s.faults
 	s.mu.Unlock()
@@ -448,7 +400,7 @@ func (s *Server) setFaults(w http.ResponseWriter, r *http.Request) {
 	s.faults = Faults{rate, extra}
 	s.mu.Unlock()
 	s.log("Candidate faults: %g%% errors, +%d ms", rate*100, extra)
-	writeJSON(w, 200, Faults{rate, extra})
+	writeJSON(w, http.StatusOK, Faults{rate, extra})
 }
 
 type bucketResp struct {
@@ -465,21 +417,21 @@ type bucketResp struct {
 func (s *Server) bucket(w http.ResponseWriter, r *http.Request) {
 	uid := r.URL.Query().Get("uid")
 	if uid == "" {
-		writeErr(w, 400, "uid", "uid is required")
+		writeErr(w, http.StatusBadRequest, "uid", "uid is required")
 		return
 	}
 	visits := 0
 	if v := r.URL.Query().Get("visits"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 0 || n > 20 {
-			writeErr(w, 400, "visits", "visits must be an integer between 0 and 20")
+			writeErr(w, http.StatusBadRequest, "visits", "visits must be an integer between 0 and 20")
 			return
 		}
 		visits = n
 	}
 	t := s.cfg.Router.Table()
 	resp := bucketResp{UID: uid, Weight: 50, Split: t.Split, Visits: []string{}}
-	if t.Mode == "ab" {
+	if t.Mode == router.ModeAB {
 		resp.ExperimentID, resp.Weight = t.ExperimentID, t.Weight
 	}
 	resp.Variant, resp.Hash, resp.Bucket = bucket.Assign(resp.ExperimentID, uid, resp.Weight)
@@ -491,12 +443,12 @@ func (s *Server) bucket(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Visits = append(resp.Visits, v)
 	}
-	writeJSON(w, 200, resp)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // visit makes one real GET / through the traffic plane with the uid cookie and returns X-Variant.
 func (s *Server) visit(ctx context.Context, uid string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.TrafficURL+"/", bytes.NewReader(nil))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.TrafficURL+"/", nil)
 	if err != nil {
 		return "", err
 	}
@@ -505,6 +457,7 @@ func (s *Server) visit(ctx context.Context, uid string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	io.Copy(io.Discard, resp.Body) // drain so the connection is reused
 	resp.Body.Close()
 	return resp.Header.Get("X-Variant"), nil
 }

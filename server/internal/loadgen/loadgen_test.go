@@ -28,25 +28,31 @@ func TestDrawDeterministicAndFair(t *testing.T) {
 	}
 }
 
-func TestRateOverOneSecond(t *testing.T) {
+func TestRateFromInjectedClock(t *testing.T) {
 	var visits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		visits.Add(1)
 		w.Header().Set("X-Variant", "A")
 	}))
 	defer srv.Close()
-	g := New(Config{BaseURL: srv.URL, Params: func() Params { return Params{Mode: "canary"} }})
+	ticks := make(chan time.Time)
+	g := New(Config{BaseURL: srv.URL, Ticks: ticks, Intn: func(int) int { return 0 }, Params: func() Params { return Params{} }})
 	g.Set(200, 1000)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { g.Run(ctx); close(done) }()
-	time.Sleep(time.Second)
+	// One virtual second in 10 ms steps; the first tick only sets the clock.
+	start := time.Unix(0, 0)
+	for i := 0; i <= 100; i++ {
+		ticks <- start.Add(time.Duration(i) * 10 * time.Millisecond)
+	}
 	cancel()
 	<-done
-	if n := visits.Load(); n < 180 || n > 220 {
-		t.Errorf("visits = %d, want 180..220", n)
+	g.Wait()
+	if n := visits.Load(); n != 200 {
+		t.Errorf("visits = %d, want exactly 200", n)
 	}
-	if s := g.Stats(); s.Sent < 180 || s.Sent > 220 || s.RPS != 200 || s.Users != 1000 {
+	if s := g.Stats(); s.Sent != 200 || s.RPS != 200 || s.Users != 1000 {
 		t.Errorf("stats %+v", s)
 	}
 }
@@ -65,12 +71,18 @@ func TestABBuysWhenDrawBelowRate(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	g := New(Config{BaseURL: srv.URL, Params: func() Params { return Params{Mode: "ab", ExperimentID: "e", PA: 0, PB: 1} }})
+	ticks := make(chan time.Time)
+	g := New(Config{BaseURL: srv.URL, Ticks: ticks, Params: func() Params { return Params{Convert: true, ExperimentID: "e", PA: 0, PB: 1} }})
 	g.Set(200, 500)
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	g.Run(ctx)
-	time.Sleep(100 * time.Millisecond) // let in-flight visits finish
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { g.Run(ctx); close(done) }()
+	for i := 0; i <= 50; i++ {
+		ticks <- time.Unix(0, 0).Add(time.Duration(i) * 10 * time.Millisecond)
+	}
+	cancel() // stop while visits are in flight: they must still finish their POST /buy
+	<-done
+	g.Wait()
 	if gets.Load() == 0 || gets.Load() != buys.Load() {
 		t.Errorf("gets %d buys %d, want equal and non-zero", gets.Load(), buys.Load())
 	}
@@ -80,13 +92,18 @@ func TestDropsAtInflightCap(t *testing.T) {
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-block }))
 	defer srv.Close()
-	defer close(block)
-	g := New(Config{BaseURL: srv.URL, MaxInflight: 5, Params: func() Params { return Params{Mode: "canary"} }})
+	defer close(block) // runs before srv.Close so the blocked handlers can finish
+	ticks := make(chan time.Time)
+	g := New(Config{BaseURL: srv.URL, MaxInflight: 5, Ticks: ticks, Params: func() Params { return Params{} }})
 	g.Set(1000, 100)
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	g.Run(ctx)
-	if s := g.Stats(); s.Dropped == 0 || s.Sent > 5 {
-		t.Errorf("stats %+v, want sent <= 5 and some dropped", s)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { g.Run(ctx); close(done) }()
+	ticks <- time.Unix(0, 0)
+	ticks <- time.Unix(0, 0).Add(100 * time.Millisecond) // 100 visits due, 5 fit
+	cancel()
+	<-done
+	if s := g.Stats(); s.Sent != 5 || s.Dropped != 95 {
+		t.Errorf("stats %+v, want sent 5 and dropped 95", s)
 	}
 }

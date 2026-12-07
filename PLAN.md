@@ -136,7 +136,7 @@ Errors are `400 {"error":"<message>","field":"<field or empty>"}`. Unknown JSON 
 | POST | `/api/mode` | `{"mode":"bluegreen","weight":100}` | 200 routing table. `mode` is `bluegreen` or `canary` (A/B starts with `/api/ab/start`). `weight` integer 0–100; `bluegreen` takes 0 or 100 only. Stops a running canary (status `aborted`) and a running experiment (status `idle`, counts kept for display). |
 | POST | `/api/canary/start` | none | 200 routing table: mode `canary`, weight 1, canary status `running`, step 0. Restarts if already running. |
 | POST | `/api/canary/abort` | none | 200 routing table: weight 0, canary status `aborted`. |
-| POST | `/api/ab/start` | `{"experimentId":"exp-1","weight":50,"pA":0.10,"pB":0.12,"split":"user","peeking":false}` | 200 `ab` block of `/api/metrics`. All fields optional: id defaults to `exp-<unix ms>`, weight 50 (1–99), pA 0.10, pB 0.12 (0–1), split `user`, peeking unchanged. An id already used in this process is 400 field `experimentId` (its rows are in Postgres). Sets mode `ab`. Stops the A/A runner if it is running. |
+| POST | `/api/ab/start` | `{"experimentId":"exp-1","weight":50,"pA":0.10,"pB":0.12,"split":"user","peeking":false}` | 200 `ab` block of `/api/metrics`. All fields optional: id defaults to `exp-<unix ms>`, weight 50 (1–99), pA 0.10 (above 0, at most 0.98: the sample-size formula needs pA + 2 points below 1), pB 0.12 (0–1), split `user`, peeking unchanged. An id already used in this process is 400 field `experimentId` (its rows are in Postgres). Sets mode `ab`. Stops the A/A runner if it is running. |
 | POST | `/api/ab/split` | `{"split":"request"}` | 200 routing table. `user` or `request`. |
 | POST | `/api/ab/peeking` | `{"on":true}` | 200 `ab` block. |
 | POST | `/api/ab/aa` | `{"runs":20,"p":0.10,"weight":50}` | 200 `ab` block; starts the A/A runner (runs 1–100, defaults shown). Resets the tally. Does not start load. |
@@ -162,7 +162,8 @@ Errors are `400 {"error":"<message>","field":"<field or empty>"}`. Unknown JSON 
               "nA":1200,"xA":118,"nB":1190,"xB":141,"rateA":0.098,"rateB":0.118,"lift":0.020,
               "z":1.58,"p":0.114,"ciLow":-0.005,"ciHigh":0.045,"requiredN":3841,
               "verdict":"Not enough data","peekVerdict":"","fixedVerdict":"",
-              "aa":{"running":false,"runsWanted":0,"runsDone":0,"peekFalseWinners":0,"fixedFalseWinners":0}}
+              "aa":{"running":false,"runsWanted":0,"runsDone":0,"peekFalseWinners":0,"fixedFalseWinners":0}},
+  "storeErrors": 0
 }
 ```
 
