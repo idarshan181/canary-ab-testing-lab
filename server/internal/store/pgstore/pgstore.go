@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// The schema is unversioned CREATE ... IF NOT EXISTS on purpose: this is a lab with no migrations.
 const schema = `
 CREATE TABLE IF NOT EXISTS exposures (
   user_id text NOT NULL, experiment_id text NOT NULL,
@@ -28,7 +29,7 @@ type Store struct{ pool *pgxpool.Pool }
 func New(ctx context.Context, databaseURL string) (*Store, error) {
 	pool, err := pgxpool.New(ctx, databaseURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open pool: %w", err)
 	}
 	if _, err := pool.Exec(ctx, schema); err != nil {
 		pool.Close()
@@ -36,9 +37,6 @@ func New(ctx context.Context, databaseURL string) (*Store, error) {
 	}
 	return &Store{pool: pool}, nil
 }
-
-// Pool exposes the pool for tests that run raw SQL.
-func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 // Close closes the pool.
 func (s *Store) Close() { s.pool.Close() }
@@ -48,7 +46,10 @@ func (s *Store) RecordExposure(ctx context.Context, uid, experimentID, variant s
 	tag, err := s.pool.Exec(ctx,
 		`INSERT INTO exposures (user_id, experiment_id, variant) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
 		uid, experimentID, variant)
-	return tag.RowsAffected() == 1, err
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // RecordConversion implements store.Store. One statement: insert only if an exposure exists, and

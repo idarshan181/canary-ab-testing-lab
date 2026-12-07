@@ -33,12 +33,17 @@ func TestMain(m *testing.M) {
 		postgres.BasicWaitStrategies(),
 		testcontainers.WithWaitStrategy(wait.ForListeningPort("5432/tcp")))
 	if err != nil {
+		if c != nil {
+			_ = c.Terminate(ctx)
+		}
 		fmt.Println("start postgres:", err)
 		os.Exit(1)
 	}
 	adminURL, err = c.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
-		panic(err)
+		_ = c.Terminate(ctx)
+		fmt.Println("connection string:", err)
+		os.Exit(1)
 	}
 	code := m.Run()
 	_ = c.Terminate(ctx)
@@ -53,8 +58,9 @@ func newStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	defer admin.Close()
+	// The name comes from our own counter, never from input, so concatenating it into the statement is safe.
 	name := fmt.Sprintf("t%d", dbCount.Add(1))
-	if _, err := admin.Pool().Exec(ctx, "CREATE DATABASE "+name); err != nil {
+	if _, err := admin.pool.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}
 	u, err := url.Parse(adminURL)
@@ -85,14 +91,14 @@ func sqlState(err error) string {
 func TestSchemaConstraints(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
-	if _, err := s.Pool().Exec(ctx, `INSERT INTO exposures (user_id, experiment_id, variant) VALUES ('u1','e1','A')`); err != nil {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO exposures (user_id, experiment_id, variant) VALUES ('u1','e1','A')`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := s.Pool().Exec(ctx, `INSERT INTO exposures (user_id, experiment_id, variant) VALUES ('u1','e1','B')`)
+	_, err := s.pool.Exec(ctx, `INSERT INTO exposures (user_id, experiment_id, variant) VALUES ('u1','e1','B')`)
 	if got := sqlState(err); got != "23505" {
 		t.Errorf("duplicate exposure: SQLSTATE %q, want 23505 (%v)", got, err)
 	}
-	_, err = s.Pool().Exec(ctx, `INSERT INTO conversions (user_id, experiment_id) VALUES ('nobody','e1')`)
+	_, err = s.pool.Exec(ctx, `INSERT INTO conversions (user_id, experiment_id) VALUES ('nobody','e1')`)
 	if got := sqlState(err); got != "23503" {
 		t.Errorf("conversion without exposure: SQLSTATE %q, want 23503 (%v)", got, err)
 	}
