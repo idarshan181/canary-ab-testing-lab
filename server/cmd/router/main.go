@@ -80,6 +80,9 @@ func run() error {
 
 	ccfg := canary.DefaultConfig()
 	ccfg.HoldWindows, ccfg.MinRequests = cfg.HoldWindows, cfg.MinCanaryRequests
+	if err := ccfg.Validate(); err != nil {
+		return fmt.Errorf("canary config: %w", err)
+	}
 	srv := api.New(api.Config{
 		Router: rt, Window: win, Tracker: tracker, Load: load, Hub: hub, Canary: ccfg, WindowSeconds: cfg.WindowSeconds,
 		TrafficURL: "http://127.0.0.1:8080",

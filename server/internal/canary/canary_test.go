@@ -17,18 +17,21 @@ func healthy(candReq int) window.Window {
 func TestHealthyLadder(t *testing.T) {
 	cfg := DefaultConfig()
 	st, d := Start(cfg)
-	if st.Status != Running || d.Weight != 1 || d.Message != "Canary started at 1%" {
+	if st.Status != Running || d.Action != Started || d.Weight != 1 || d.Message != "Canary started at 1%" {
 		t.Fatalf("start = %+v %+v", st, d)
 	}
-	wantMsgs := map[int]string{
-		3: "Promoted to 5%", 6: "Promoted to 25%", 9: "Promoted to 50%", 12: "Promoted to 100%: canary complete",
+	promotions := []struct {
+		window, weight int
+		msg            string
+	}{
+		{3, 5, "Promoted to 5%"}, {6, 25, "Promoted to 25%"}, {9, 50, "Promoted to 50%"}, {12, 100, "Promoted to 100%: canary complete"},
 	}
-	wantWeight := map[int]int{3: 5, 6: 25, 9: 50, 12: 100}
 	for i := 1; i <= 12; i++ {
 		st, d = Evaluate(cfg, st, healthy(300))
-		if msg, ok := wantMsgs[i]; ok {
-			if d.Action != Promote || d.Message != msg || d.Weight != wantWeight[i] {
-				t.Errorf("window %d: %+v, want promote %q to %d", i, d, msg, wantWeight[i])
+		if i%3 == 0 {
+			want := promotions[i/3-1]
+			if d.Action != Promote || d.Message != want.msg || d.Weight != want.weight {
+				t.Errorf("window %d: %+v, want promote %q to %d", i, d, want.msg, want.weight)
 			}
 		} else if d.Action != Hold {
 			t.Errorf("window %d: action %s, want hold", i, d.Action)
@@ -45,16 +48,56 @@ func TestHealthyLadder(t *testing.T) {
 func TestWaitBelowMinRequests(t *testing.T) {
 	cfg := DefaultConfig()
 	st, _ := Start(cfg)
+	st.Held = 1
 	w := healthy(199)
 	w.Candidate.ErrorRate = 0.5
 	w.Candidate.Errors = 99
 	got, d := Evaluate(cfg, st, w)
-	if d.Action != Wait || got != st || d.Weight != 1 {
-		t.Errorf("got %+v %+v, want wait with unchanged state", got, d)
+	if d.Action != Wait || got != st || got.Held != 1 || d.Weight != 1 {
+		t.Errorf("got %+v %+v, want wait with Held still 1", got, d)
+	}
+	// Exactly MinRequests is enough to judge.
+	got, d = Evaluate(cfg, st, healthy(200))
+	if d.Action != Hold || got.Held != 2 {
+		t.Errorf("200 requests: %+v %+v, want hold with Held 2", got, d)
 	}
 }
 
-func atStep(cfg Config, step int) State { return State{Status: Running, StepIndex: step} }
+func TestValidate(t *testing.T) {
+	if err := DefaultConfig().Validate(); err != nil {
+		t.Errorf("default config: %v", err)
+	}
+	bad := map[string]func(*Config){
+		"empty ladder":     func(c *Config) { c.Ladder = nil },
+		"ladder not 100":   func(c *Config) { c.Ladder = []int{1, 5} },
+		"no hold windows":  func(c *Config) { c.HoldWindows = 0 },
+		"negative minimum": func(c *Config) { c.MinRequests = -1 },
+	}
+	for name, mutate := range bad {
+		t.Run(name, func(t *testing.T) {
+			c := DefaultConfig()
+			mutate(&c)
+			if c.Validate() == nil {
+				t.Error("want an error")
+			}
+		})
+	}
+}
+
+func TestBadStepIndexDoesNotPanic(t *testing.T) {
+	cfg := DefaultConfig()
+	for _, step := range []int{-1, 5, 99} {
+		st, d := Evaluate(cfg, State{Status: Running, StepIndex: step}, healthy(300))
+		if d.Action != None || st.StepIndex != step {
+			t.Errorf("step %d: %+v %+v", step, st, d)
+		}
+	}
+	if st, d := Start(Config{}); st.Status != Idle || d.Action != None {
+		t.Errorf("start with empty ladder: %+v %+v", st, d)
+	}
+}
+
+func atStep(step int) State { return State{Status: Running, StepIndex: step} }
 
 func TestErrorRateRule(t *testing.T) {
 	cfg := DefaultConfig()
@@ -71,7 +114,7 @@ func TestErrorRateRule(t *testing.T) {
 	for _, tc := range tests {
 		w := healthy(500)
 		w.Stable.ErrorRate, w.Candidate.ErrorRate = tc.stable, tc.cand
-		st, d := Evaluate(cfg, atStep(cfg, 2), w)
+		st, d := Evaluate(cfg, atStep(2), w)
 		if d.Action != tc.want || d.Message != tc.msg {
 			t.Errorf("%s: %+v", tc.name, d)
 		}
@@ -95,7 +138,7 @@ func TestP95Rule(t *testing.T) {
 	for _, tc := range tests {
 		w := healthy(500)
 		w.Candidate.P95Ms = tc.cand
-		_, d := Evaluate(cfg, atStep(cfg, 2), w)
+		_, d := Evaluate(cfg, atStep(2), w)
 		if d.Action != tc.want || d.Message != tc.msg {
 			t.Errorf("p95 %v: %+v", tc.cand, d)
 		}
@@ -104,7 +147,7 @@ func TestP95Rule(t *testing.T) {
 	w := healthy(500)
 	w.Stable = window.Stats{}
 	w.Candidate.P95Ms = 500
-	if _, d := Evaluate(cfg, atStep(cfg, 2), w); d.Action != Hold {
+	if _, d := Evaluate(cfg, atStep(2), w); d.Action != Hold {
 		t.Errorf("no stable requests: %+v", d)
 	}
 }
@@ -113,10 +156,15 @@ func TestTerminalStatesIgnoreWindows(t *testing.T) {
 	cfg := DefaultConfig()
 	bad := healthy(500)
 	bad.Candidate.ErrorRate = 0.5
-	rolled, _ := Evaluate(cfg, atStep(cfg, 1), bad)
-	aborted, d := Abort(atStep(cfg, 1))
+	rolled, _ := Evaluate(cfg, atStep(1), bad)
+	aborted, d := Abort(atStep(1))
 	if aborted.Status != Aborted || d.Weight != 0 || d.Action != None {
 		t.Errorf("abort = %+v %+v", aborted, d)
+	}
+	for _, st := range []State{rolled, {Status: Complete}, {Status: Idle}} {
+		if got, _ := Abort(st); got != st {
+			t.Errorf("abort changed non-running state %+v to %+v", st, got)
+		}
 	}
 	for i, st := range []State{rolled, aborted, {Status: Idle}} {
 		got, d := Evaluate(cfg, st, bad)
