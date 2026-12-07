@@ -39,15 +39,44 @@ func TestZTestDegenerate(t *testing.T) {
 		{"all convert", 100, 100, 100, 100},
 	}
 	for _, tc := range tests {
-		r := ZTest(tc.nA, tc.xA, tc.nB, tc.xB)
-		for _, v := range []float64{r.RateA, r.RateB, r.Lift, r.Z, r.P, r.CILow, r.CIHigh} {
-			if math.IsNaN(v) || math.IsInf(v, 0) {
-				t.Errorf("%s: non-finite value in %+v", tc.name, r)
+		t.Run(tc.name, func(t *testing.T) {
+			r := ZTest(tc.nA, tc.xA, tc.nB, tc.xB)
+			for _, v := range []float64{r.RateA, r.RateB, r.Lift, r.Z, r.P, r.CILow, r.CIHigh} {
+				if math.IsNaN(v) || math.IsInf(v, 0) {
+					t.Errorf("non-finite value in %+v", r)
+				}
 			}
-		}
-		if r.Z != 0 || r.P != 1 {
-			t.Errorf("%s: z=%v p=%v, want 0 and 1", tc.name, r.Z, r.P)
-		}
+			if r.Z != 0 || r.P != 1 {
+				t.Errorf("z=%v p=%v, want 0 and 1", r.Z, r.P)
+			}
+		})
+	}
+}
+
+func TestZTestEmptyArmKeepsOtherRate(t *testing.T) {
+	r := ZTest(0, 0, 100, 25)
+	if r.RateA != 0 || r.RateB != 0.25 || r.Z != 0 || r.P != 1 {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestRequiredNInvalidDomain(t *testing.T) {
+	tests := []struct {
+		name                        string
+		baseline, mde, alpha, power float64
+	}{
+		{"mde zero", 0.10, 0, 0.05, 0.8},
+		{"baseline zero", 0, 0.02, 0.05, 0.8},
+		{"reaches one", 0.98, 0.02, 0.05, 0.8},
+		{"alpha zero", 0.10, 0.02, 0, 0.8},
+		{"power one", 0.10, 0.02, 0.05, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RequiredN(tc.baseline, tc.mde, tc.alpha, tc.power); got != 0 {
+				t.Errorf("got %d, want 0", got)
+			}
+		})
 	}
 }
 
@@ -58,15 +87,17 @@ func TestVerdict(t *testing.T) {
 		n    int
 		want string
 	}{
-		{"too few", Result{NA: 100, NB: 4000, Z: 5, P: 0.001}, 3841, "Not enough data"},
-		{"B wins", Result{NA: 3841, NB: 3841, Z: 2.5, P: 0.01}, 3841, "B wins"},
-		{"A wins", Result{NA: 3841, NB: 4000, Z: -2.5, P: 0.01}, 3841, "A wins"},
-		{"no diff", Result{NA: 3841, NB: 3841, Z: 1, P: 0.3}, 3841, "No difference"},
-		{"p exactly 0.05", Result{NA: 3841, NB: 3841, Z: 1.96, P: 0.05}, 3841, "No difference"},
+		{"too few", Result{NA: 100, NB: 4000, Z: 5, P: 0.001}, 3841, NotEnoughData},
+		{"B wins", Result{NA: 3841, NB: 3841, Z: 2.5, P: 0.01}, 3841, BWins},
+		{"A wins", Result{NA: 3841, NB: 4000, Z: -2.5, P: 0.01}, 3841, AWins},
+		{"no diff", Result{NA: 3841, NB: 3841, Z: 1, P: 0.3}, 3841, NoDifference},
+		{"p exactly 0.05", Result{NA: 3841, NB: 3841, Z: 1.96, P: 0.05}, 3841, NoDifference},
 	}
 	for _, tc := range tests {
-		if got := Verdict(tc.r, tc.n); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Verdict(tc.r, tc.n); got != tc.want {
+				t.Errorf("%q, want %q", got, tc.want)
+			}
+		})
 	}
 }

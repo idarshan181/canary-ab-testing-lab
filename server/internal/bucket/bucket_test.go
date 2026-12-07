@@ -19,6 +19,9 @@ func TestHashKnownValues(t *testing.T) {
 			t.Errorf("Hash(%q,%q) = %d, want %d", tc.exp, tc.uid, got, tc.hash)
 		}
 		for i := 0; i < 1000; i++ {
+			if got := Hash(tc.exp, tc.uid); got != tc.hash {
+				t.Fatalf("Hash(%q,%q) = %d on call %d, want %d", tc.exp, tc.uid, got, i, tc.hash)
+			}
 			if got := Bucket(tc.exp, tc.uid); got != tc.bucket {
 				t.Fatalf("Bucket(%q,%q) = %d, want %d (call %d)", tc.exp, tc.uid, got, tc.bucket, i)
 			}

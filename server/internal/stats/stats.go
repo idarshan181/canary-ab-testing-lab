@@ -18,8 +18,8 @@ const (
 	NoDifference  = "No difference"
 )
 
-// alpha for the verdict and the CI; the tracker uses the same 5% level.
-const alpha = 0.05
+// Alpha is the significance level used for verdicts, the CI and sample sizing.
+const Alpha = 0.05
 
 // quantile is the standard normal quantile, z = sqrt(2) * erfinv(2q - 1).
 func quantile(q float64) float64 {
@@ -31,14 +31,20 @@ func quantile(q float64) float64 {
 // rate of 0 or 1) gives Z 0 and P 1, never NaN.
 func ZTest(nA, xA, nB, xB int) Result {
 	r := Result{NA: nA, XA: xA, NB: nB, XB: xB, P: 1}
+	if nA > 0 {
+		r.RateA = float64(xA) / float64(nA)
+	}
+	if nB > 0 {
+		r.RateB = float64(xB) / float64(nB)
+	}
 	if nA == 0 || nB == 0 {
 		return r
 	}
-	pA, pB := float64(xA)/float64(nA), float64(xB)/float64(nB)
-	r.RateA, r.RateB, r.Lift = pA, pB, pB-pA
+	pA, pB := r.RateA, r.RateB
+	r.Lift = pB - pA
 
 	se := math.Sqrt(pA*(1-pA)/float64(nA) + pB*(1-pB)/float64(nB))
-	half := quantile(1-alpha/2) * se
+	half := quantile(1-Alpha/2) * se
 	r.CILow, r.CIHigh = r.Lift-half, r.Lift+half
 
 	pooled := float64(xA+xB) / float64(nA+nB)
@@ -51,11 +57,16 @@ func ZTest(nA, xA, nB, xB int) Result {
 	return r
 }
 
-// RequiredN is the per-variant sample size to detect an absolute lift of mde over baseline.
-func RequiredN(baseline, mde, alpha, power float64) int {
+// RequiredN is the per-variant sample size to detect an absolute lift of mde over baseline
+// at significance level sigLevel and the given power. It returns 0 for an invalid domain:
+// baseline or mde not above 0, baseline+mde not below 1, or sigLevel or power outside (0, 1).
+func RequiredN(baseline, mde, sigLevel, power float64) int {
+	if baseline <= 0 || mde <= 0 || baseline+mde >= 1 || sigLevel <= 0 || sigLevel >= 1 || power <= 0 || power >= 1 {
+		return 0
+	}
 	p1, p2 := baseline, baseline+mde
 	pbar := (p1 + p2) / 2
-	za, zb := quantile(1-alpha/2), quantile(power)
+	za, zb := quantile(1-sigLevel/2), quantile(power)
 	num := za*math.Sqrt(2*pbar*(1-pbar)) + zb*math.Sqrt(p1*(1-p1)+p2*(1-p2))
 	return int(math.Ceil(num * num / (mde * mde)))
 }
@@ -65,7 +76,7 @@ func Verdict(r Result, requiredN int) string {
 	if min(r.NA, r.NB) < requiredN {
 		return NotEnoughData
 	}
-	if r.P < alpha {
+	if r.P < Alpha {
 		if r.Z > 0 {
 			return BWins
 		}
