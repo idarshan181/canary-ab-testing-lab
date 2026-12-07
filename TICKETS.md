@@ -1,0 +1,58 @@
+# Tickets: Canary and A/B testing lab
+
+Vertical slices from [PLAN.md](PLAN.md). A ticket starts only when every ticket in "Blocked by" is done.
+
+How to work a ticket:
+1. Set its status to `in progress`.
+2. Write the failing tests first, then the code, until the ticket's tests and all earlier tests pass (`make test`).
+3. Commit with the ticket id in the message, e.g. `T2: z-test, CI and sample size`.
+4. Set its status to `done`, fill in the commit hash, and add one line to "Notes" for anything the next ticket must know.
+
+Run mode: two lanes. Lane A is the backend chain T1 to T8, in order. Lane B is T9, built in a worktree against the API contract in PLAN.md with a mock server, once T0 is done. After each ticket: spec review and standards review on its diff, findings applied. Then merge Lane B, drive the click flow on the real stack, and push once at the end.
+
+| # | Ticket | Blocked by | Lane | Status | Commit |
+|---|---|---|---|---|---|
+| T0 | Scaffold | none | – | todo | |
+| T1 | Bucketing (pure) | T0 | A | todo | |
+| T2 | Statistics (pure) | T0 | A | todo | |
+| T3 | App service | T0 | A | todo | |
+| T4 | Window recorder and canary rule | T0 | A | todo | |
+| T5 | A/B tracker and A/A tally | T2 | A | todo | |
+| T6 | Router on fakes | T1, T4, T5 | A | todo | |
+| T7 | Postgres store and integration test | T6 | A | todo | |
+| T8 | Load generator, API, SSE, wiring | T3, T7 | A | todo | |
+| T9 | Visualiser | T0 | B | todo | |
+
+## What each ticket delivers
+
+**T0 Scaffold.** From `~/Developer/system-design`, run `bin/new-project.sh 14 canary-ab-testing-lab go "Canary and A/B testing lab"`. It keeps this PLAN.md and TICKETS.md and creates the private GitHub repo. Then:
+- `server/go.mod` (module `canarylab`, Go 1.26). `server/Dockerfile`: one `golang:1.26-alpine` build stage, two `FROM scratch` targets `app` and `router`, each with a `HEALTHCHECK` on its `healthcheck` subcommand.
+- Stub `cmd/app` (`/health`, `/` with the variant's page, `healthcheck`) and stub `cmd/router` (traffic `:8080` proxies everything to `STABLE_URL`; control `:9000` serves `/viz` static, `GET /api/health`, `GET /api/metrics` with a fixed body in the contract's shape; `healthcheck` subcommand).
+- `compose.yaml`: `postgres` (18-alpine, `127.0.0.1:5514:5432`), `stable` and `candidate` (same image, `VARIANT=A` / `B`, no host ports), `router` (`127.0.0.1:8014:9000`, `127.0.0.1:9140:8080`, `./viz:/viz:ro`, depends on all three healthy).
+- Makefile: `up` adds `--build`; `test-int` (`cd server && go test -tags integration -count=1 ./...`); `dev` (`docker compose up --build`, attached); `logs` (`docker compose logs -f router`).
+- `.env.example` with PLAN.md's config, `API_PORT=8014`, `TRAFFIC_PORT=9140`; CLAUDE.md ports line: dashboard/API 8014, traffic 9140, Postgres 5514, mock 5114.
+- `viz/index.html` placeholder.
+
+Done when `make up` reports all four services healthy, `curl localhost:8014/api/health` is 200, `curl -i localhost:9140/` returns the A page, and `make down` removes everything.
+
+**T1 Bucketing (pure).** `internal/bucket`. Tests 1–3.
+
+**T2 Statistics (pure).** `internal/stats`: `ZTest`, `RequiredN`, `Verdict`. Tests 4–7.
+
+**T3 App service.** `internal/appserver` + real `cmd/app`: variant pages, `/buy`, base latency with jitter (latency source injectable so tests run fast), `/admin/faults`, `/health`. Tests: A and B pages differ in button text and colour; `/buy` returns the variant; with errorRate 1.0 `/` is 500 and `/health` is still 200; extraLatencyMs is added; base latency 0 in tests.
+
+**T4 Window recorder and canary rule.** `internal/window` and `internal/canary` (`Evaluate`, `Start`, `Abort`). Tests 8–13.
+
+**T5 A/B tracker and A/A tally.** `internal/abtest`: `Start`, `AddExposure`, `AddConversion`, looks, peek and fixed verdicts, `SetPeeking`, verdict-change callback, A/A tally bookkeeping (the runner loop that starts runs lives in T8). Tests 14–16.
+
+**T6 Router on fakes.** `internal/store` (interface) + `store/memstore` + `internal/router` (routing table, the per-request rules, cookie, override, `X-Variant`, window recording, exposure and conversion recording, sampled `routed` callback). Shared store contract tests in `store/storetest` run against `memstore`. Tests 17–22, 23 on `memstore`.
+
+**T7 Postgres store and integration test.** `store/pgstore` (pgx v5 pool, schema at startup, the two statements in PLAN.md). Integration tests behind the `integration` build tag with testcontainers-go (`postgres:18-alpine`): test 23 on `pgstore` and test 24. Done when `make test-int` passes and `make test` still runs without Docker.
+
+**T8 Load generator, API, SSE, wiring.** `internal/loadgen`, `internal/events`, `internal/api`, real `cmd/router` (env config with startup validation, pgstore, window loop, A/A runner, metrics publisher, both listeners). README: what it shows, run, the two ports. Tests 25–29. Done when, on `make up`, `POST /api/load {"rps":3000}` then `POST /api/canary/start` shows `canary.stepIndex` reaching 1 within ~35 s in `GET /api/metrics`, and `POST /api/ab/start` makes `exposures` rows appear in Postgres.
+
+**T9 Visualiser.** `viz/index.html`, `app.js`, `style.css`, plain JS, no build step. Everything in PLAN.md's Visualiser section. Built against `tests/mock/server.mjs` (Node, no dependencies, port 5114). Done when the brief's walkthrough 1–5 works on the mock at desktop width and 390 px.
+
+## Notes
+
+## Review
