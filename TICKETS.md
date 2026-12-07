@@ -56,5 +56,6 @@ Done when `make up` reports all four services healthy, `curl localhost:8014/api/
 ## Notes
 
 - T1: bucket.Hash(exp, uid) uint32, bucket.Bucket(exp, uid) int, bucket.Assign(exp, uid, weight) (variant, hash, bucket); B when bucket < weight.
+- T2: stats.ZTest(nA,xA,nB,xB) Result (fields NA,XA,NB,XB,RateA,RateB,Lift=RateB-RateA,Z,P,CILow,CIHigh), stats.RequiredN(baseline,mde,alpha,power) int, stats.Verdict(r, requiredN) string; consts stats.NotEnoughData/BWins/AWins/NoDifference.
 
 ## Review
