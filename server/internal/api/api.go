@@ -299,10 +299,14 @@ func (s *Server) abStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "experimentId", "experimentId was already used in this process")
 		return
 	}
+	// Field checks above match Start's own, so this only fires if they drift apart.
+	if err := s.cfg.Tracker.Start(abtest.Config{ID: id, Weight: weight, PA: pA, PB: pB, Split: split}); err != nil {
+		writeErr(w, http.StatusBadRequest, "", err.Error())
+		return
+	}
 	s.usedIDs[id] = true
 	s.stopAALocked()
 	s.stopCanaryLocked()
-	s.cfg.Tracker.Start(abtest.Config{ID: id, Weight: weight, PA: pA, PB: pB, Split: split})
 	if p.has("peeking") {
 		s.cfg.Tracker.SetPeeking(peeking)
 	}
@@ -373,7 +377,11 @@ func (s *Server) runAA(ctx context.Context, runs int, rate float64, weight int) 
 			return
 		}
 		s.usedIDs[id] = true
-		s.cfg.Tracker.Start(abtest.Config{ID: id, Weight: weight, PA: rate, PB: rate, Split: "user"})
+		if err := s.cfg.Tracker.Start(abtest.Config{ID: id, Weight: weight, PA: rate, PB: rate, Split: "user"}); err != nil {
+			s.mu.Unlock()
+			s.log("A/A stopped: %v", err)
+			return
+		}
 		s.cfg.Router.SetTable(router.Table{Mode: "ab", Weight: weight, ExperimentID: id, Split: "user"})
 		s.mu.Unlock()
 

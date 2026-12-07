@@ -3,6 +3,7 @@
 package abtest
 
 import (
+	"errors"
 	"sync"
 
 	"canarylab/internal/stats"
@@ -19,7 +20,6 @@ const (
 	lookEvery = 100  // total exposures between looks
 	minArm    = 100  // users each variant needs before the first look
 	mde       = 0.02 // absolute lift the experiment is sized to detect
-	alpha     = 0.05
 	power     = 0.8
 )
 
@@ -86,22 +86,23 @@ type Tracker struct {
 	aa             AATally
 }
 
-// New returns an idle Tracker. onVerdict (may be nil) is called, outside the lock, each time the displayed verdict changes.
+// New returns an idle Tracker. onVerdict (may be nil) is called each time the displayed verdict changes.
+// It runs while the tracker's lock is held, so events keep their order: it must not block
+// (events.Hub.Publish never does, it drops for a full subscriber) and must not call the Tracker.
 func New(onVerdict func(experimentID, verdict string)) *Tracker {
-	return &Tracker{onVerdict: onVerdict, status: Idle, shown: stats.NotEnoughData, requiredN: stats.RequiredN(0.10, mde, alpha, power)}
+	return &Tracker{onVerdict: onVerdict, status: Idle, shown: stats.NotEnoughData, requiredN: stats.RequiredN(0.10, mde, stats.Alpha, power)}
 }
 
-// do runs f under the lock, then publishes a verdict change after unlocking.
+// do runs f under the lock, then publishes a verdict change if the displayed verdict moved.
 func (t *Tracker) do(f func()) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	f()
-	v := t.displayed()
-	changed := v != t.shown
-	t.shown = v
-	id := t.cfg.ID
-	t.mu.Unlock()
-	if changed && t.onVerdict != nil {
-		t.onVerdict(id, v)
+	if v := t.displayed(); v != t.shown {
+		t.shown = v
+		if t.onVerdict != nil {
+			t.onVerdict(t.cfg.ID, v)
+		}
 	}
 }
 
@@ -116,15 +117,25 @@ func (t *Tracker) displayed() string {
 }
 
 // Start resets the counters for a new experiment and sets it running. Peeking and the A/A tally are kept.
-func (t *Tracker) Start(cfg Config) {
-	t.mu.Lock()
-	t.cfg = cfg
-	t.status = Running
-	t.nA, t.xA, t.nB, t.xB, t.looks = 0, 0, 0, 0, 0
-	t.peekVerdict, t.fixedVerdict, t.shown = "", "", stats.NotEnoughData
-	t.recorded = false
-	t.requiredN = stats.RequiredN(cfg.PA, mde, alpha, power)
-	t.mu.Unlock()
+// It returns an error, changing nothing, for weight outside 1..99, PA outside (0, 0.98] or PB outside (0, 1).
+func (t *Tracker) Start(cfg Config) error {
+	switch {
+	case cfg.Weight < 1 || cfg.Weight > 99:
+		return errors.New("weight must be between 1 and 99")
+	case cfg.PA <= 0 || cfg.PA > 0.98:
+		return errors.New("pA must be above 0 and at most 0.98")
+	case cfg.PB <= 0 || cfg.PB >= 1:
+		return errors.New("pB must be above 0 and below 1")
+	}
+	t.do(func() {
+		t.cfg = cfg
+		t.status = Running
+		t.nA, t.xA, t.nB, t.xB, t.looks = 0, 0, 0, 0, 0
+		t.peekVerdict, t.fixedVerdict = "", ""
+		t.recorded = false
+		t.requiredN = stats.RequiredN(cfg.PA, mde, stats.Alpha, power)
+	})
+	return nil
 }
 
 // Stop ends a running experiment without a verdict; counts stay for display.
@@ -175,7 +186,7 @@ func (t *Tracker) look() {
 	t.looks++
 	r := stats.ZTest(t.nA, t.xA, t.nB, t.xB)
 	// Latch the first significant look: what someone who stops there would report.
-	if t.peekVerdict == "" && r.P < alpha {
+	if t.peekVerdict == "" && r.P < stats.Alpha {
 		t.peekVerdict = stats.AWins
 		if r.Z > 0 {
 			t.peekVerdict = stats.BWins
@@ -191,6 +202,7 @@ func (t *Tracker) look() {
 func (t *Tracker) StartAA(runs int) {
 	t.mu.Lock()
 	t.aa = AATally{Running: true, RunsWanted: runs}
+	t.recorded = true // a run already done before this tally started must not count
 	t.mu.Unlock()
 }
 
