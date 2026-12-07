@@ -16,7 +16,7 @@ Run mode: two lanes. Lane A is the backend chain T1 to T8, in order. Lane B is T
 | T1 | Bucketing (pure) | T0 | A | done | 2343347 |
 | T2 | Statistics (pure) | T0 | A | done | 081b55f |
 | T3 | App service | T0 | A | done | beaf066 |
-| T4 | Window recorder and canary rule | T0 | A | todo | |
+| T4 | Window recorder and canary rule | T0 | A | done | 9069352 |
 | T5 | A/B tracker and A/A tally | T2 | A | todo | |
 | T6 | Router on fakes | T1, T4, T5 | A | todo | |
 | T7 | Postgres store and integration test | T6 | A | todo | |
@@ -58,5 +58,6 @@ Done when `make up` reports all four services healthy, `curl localhost:8014/api/
 - T1: bucket.Hash(exp, uid) uint32, bucket.Bucket(exp, uid) int, bucket.Assign(exp, uid, weight) (variant, hash, bucket); B when bucket < weight.
 - T2: stats.ZTest(nA,xA,nB,xB) Result (fields NA,XA,NB,XB,RateA,RateB,Lift=RateB-RateA,Z,P,CILow,CIHigh), stats.RequiredN(baseline,mde,alpha,power) int, stats.Verdict(r, requiredN) string; consts stats.NotEnoughData/BWins/AWins/NoDifference.
 - T3: appserver.New(appserver.Config{Variant,BaseLatency,Jitter,Sleep,Rand}) http.Handler; Sleep/Rand nil default to time.Sleep/rand.Float64. POST /admin/faults {errorRate,extraLatencyMs}: omitted fields keep value, invalid is 400 (plain text); X-Variant set on every response incl. /health. cmd/app reads VARIANT (A|B, required), BASE_LATENCY_MS (default 20), jitter fixed +/-10 ms.
+- T4: window.New() *Recorder; Record(variant "A"|"B", latency, isErr); Close(at) Window{At,Stable,Candidate window.Stats{Requests,Errors,ErrorRate,P95Ms}} with JSON tags matching the contract (no decision field: T8 wraps it). canary.DefaultConfig(), canary.Start(cfg) (State, Decision), canary.Abort(st), canary.Evaluate(cfg, st, w); consts Idle/Running/Complete/RolledBack/Aborted and None/Wait/Hold/Promote/Rollback; Decision.Weight is the resulting candidate weight (0 after rollback/abort, 100 when complete); State has JSON tags status/stepIndex/held. Error-margin compare has a 1e-9 epsilon so exactly +1 pp holds.
 
 ## Review
