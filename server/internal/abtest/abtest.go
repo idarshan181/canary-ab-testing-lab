@@ -124,8 +124,8 @@ func (t *Tracker) Start(cfg Config) error {
 		return errors.New("weight must be between 1 and 99")
 	case cfg.PA <= 0 || cfg.PA > 0.98:
 		return errors.New("pA must be above 0 and at most 0.98")
-	case cfg.PB <= 0 || cfg.PB >= 1:
-		return errors.New("pB must be above 0 and below 1")
+	case cfg.PB < 0 || cfg.PB > 1:
+		return errors.New("pB must be between 0 and 1")
 	}
 	t.do(func() {
 		t.cfg = cfg
@@ -234,6 +234,17 @@ func (t *Tracker) FinishRun() bool {
 		t.aa.Running = false
 	}
 	return true
+}
+
+// RunningID returns the id of the experiment if it is running, else "". The router compares it with
+// the routing table's id so a request routed for an old experiment records nothing in a new one.
+func (t *Tracker) RunningID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.status != Running {
+		return ""
+	}
+	return t.cfg.ID
 }
 
 // Config returns the running or last experiment's config; the load generator reads it per visit.

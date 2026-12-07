@@ -31,7 +31,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 			t.Errorf("got %v %v", ins, err)
 		}
 		// An exposure in another experiment does not count.
-		s.RecordExposure(ctx, "u1", "e2", "A")
+		mustExpose(t, s, "u1", "e2", "A")
 		if _, ins, err := s.RecordConversion(ctx, "u1", "e1"); err != nil || ins {
 			t.Errorf("other experiment: %v %v", ins, err)
 		}
@@ -39,7 +39,7 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 
 	t.Run("second conversion is not inserted", func(t *testing.T) {
 		s := newStore(t)
-		s.RecordExposure(ctx, "u1", "e1", "A")
+		mustExpose(t, s, "u1", "e1", "A")
 		if v, ins, err := s.RecordConversion(ctx, "u1", "e1"); err != nil || !ins || v != "A" {
 			t.Fatalf("first: %q %v %v", v, ins, err)
 		}
@@ -47,4 +47,12 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 			t.Errorf("second: %v %v", ins, err)
 		}
 	})
+}
+
+// mustExpose is test setup: it fails the test on a store error.
+func mustExpose(t *testing.T, s store.Store, uid, exp, variant string) {
+	t.Helper()
+	if _, err := s.RecordExposure(context.Background(), uid, exp, variant); err != nil {
+		t.Fatal(err)
+	}
 }

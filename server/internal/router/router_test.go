@@ -1,6 +1,8 @@
 package router
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"canarylab/internal/abtest"
+	"canarylab/internal/store"
 	"canarylab/internal/store/memstore"
 	"canarylab/internal/window"
 )
@@ -205,6 +208,79 @@ func TestNoRecordingUnlessRunning(t *testing.T) {
 	f.do("POST", "/buy", map[string]string{"Cookie": "uid=u00042"})
 	if s := f.tr.Snapshot(); s.XA+s.XB != 0 {
 		t.Errorf("conversion counted while idle: %+v", s)
+	}
+}
+
+func TestOldExperimentIDRecordsNothing(t *testing.T) {
+	f := newFixture(t, seq(0.5), 0)
+	f.startAB("user") // table and tracker say exp-1
+	// The tracker moves on to exp-2 while the table still routes under exp-1.
+	f.tr.Start(abtest.Config{ID: "exp-2", Weight: 50, PA: 0.1, PB: 0.12, Split: "user"})
+	f.do("GET", "/", map[string]string{"Cookie": "uid=u00042"})
+	if s := f.tr.Snapshot(); s.NA+s.NB != 0 {
+		t.Errorf("old-id request counted in the new experiment: %+v", s)
+	}
+	for _, exp := range []string{"exp-1", "exp-2"} {
+		if ins, _ := f.st.RecordExposure(t.Context(), "u00042", exp, "B"); !ins {
+			t.Errorf("a row was stored for %s", exp)
+		}
+	}
+}
+
+func TestDoneExperimentRecordsNothing(t *testing.T) {
+	f := newFixture(t, seq(0.5), 0)
+	f.startAB("user")
+	f.do("GET", "/", map[string]string{"Cookie": "uid=u00042"}) // exposure while running
+	for f.tr.Status() == abtest.Running {
+		f.tr.AddExposure("A")
+		f.tr.AddExposure("B")
+	}
+	before := f.tr.Snapshot()
+	f.do("GET", "/", map[string]string{"Cookie": "uid=u00001"})
+	f.do("POST", "/buy", map[string]string{"Cookie": "uid=u00042"})
+	if after := f.tr.Snapshot(); after != before {
+		t.Errorf("counts moved after done:\n%+v\n%+v", before, after)
+	}
+	if ins, _ := f.st.RecordExposure(t.Context(), "u00001", "exp-1", "B"); !ins {
+		t.Error("exposure stored for a done experiment")
+	}
+	if _, ins, _ := f.st.RecordConversion(t.Context(), "u00042", "exp-1"); !ins {
+		t.Error("conversion stored for a done experiment")
+	}
+}
+
+type failingStore struct{ store.Store }
+
+func (failingStore) RecordExposure(context.Context, string, string, string) (bool, error) {
+	return false, errors.New("db down")
+}
+
+func TestStoreErrorsCounted(t *testing.T) {
+	f := newFixture(t, seq(0.5), 0)
+	f.r.cfg.Store = failingStore{f.st}
+	f.startAB("user")
+	for i := 0; i < 3; i++ {
+		f.do("GET", "/", map[string]string{"Cookie": "uid=u00042"})
+	}
+	if f.r.StoreErrors() != 3 {
+		t.Errorf("store errors = %d, want 3", f.r.StoreErrors())
+	}
+	if s := f.tr.Snapshot(); s.NA+s.NB != 0 {
+		t.Errorf("exposure counted despite store error: %+v", s)
+	}
+}
+
+func TestInvalidUIDCookieIsReplaced(t *testing.T) {
+	f := newFixture(t, seq(0.5), 0)
+	f.startAB("user")
+	for _, bad := range []string{"has.dot", "a b", strings.Repeat("x", 65)} {
+		rec := f.do("GET", "/", map[string]string{"Cookie": "uid=" + bad})
+		if !strings.HasPrefix(rec.Header().Get("Set-Cookie"), "uid=v-") {
+			t.Errorf("cookie %q kept: %q", bad, rec.Header().Get("Set-Cookie"))
+		}
+	}
+	if rec := f.do("GET", "/", map[string]string{"Cookie": "uid=" + strings.Repeat("x", 64)}); rec.Header().Get("Set-Cookie") != "" {
+		t.Error("a valid 64 character uid was replaced")
 	}
 }
 

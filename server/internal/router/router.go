@@ -6,10 +6,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"canarylab/internal/abtest"
@@ -17,6 +21,19 @@ import (
 	"canarylab/internal/store"
 	"canarylab/internal/window"
 )
+
+// Routing modes.
+const (
+	ModeBlueGreen = "bluegreen"
+	ModeCanary    = "canary"
+	ModeAB        = "ab"
+)
+
+// storeTimeout bounds one store write; it outlives a client that hangs up.
+const storeTimeout = 2 * time.Second
+
+// validUID is what a uid cookie may hold; anything else gets a fresh uid.
+var validUID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // Table is the routing table. Mode is "bluegreen", "canary" or "ab"; Split is "user" or "request".
 type Table struct {
@@ -45,14 +62,22 @@ type Router struct {
 	proxies map[string]*httputil.ReverseProxy
 	mu      sync.RWMutex
 	table   Table
+
+	storeErrors  atomic.Int64
+	lastErrorLog atomic.Int64 // unix nanoseconds of the last logged store error
 }
 
 // New builds a Router starting in blue-green mode on stable.
 func New(cfg Config) *Router {
-	r := &Router{cfg: cfg, table: Table{Mode: "bluegreen", Split: "user"}, proxies: map[string]*httputil.ReverseProxy{}}
+	r := &Router{cfg: cfg, table: Table{Mode: ModeBlueGreen, Split: "user"}, proxies: map[string]*httputil.ReverseProxy{}}
 	// The default transport keeps 2 idle connections per host; at thousands of requests a second
 	// that means a new TCP connection for almost every request.
-	tr := &http.Transport{MaxIdleConns: 1024, MaxIdleConnsPerHost: 512, IdleConnTimeout: 90 * time.Second}
+	// ResponseHeaderTimeout stays above the 5 s maximum fault latency.
+	tr := &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+		ResponseHeaderTimeout: 10 * time.Second,
+		MaxIdleConns:          1024, MaxIdleConnsPerHost: 512, IdleConnTimeout: 90 * time.Second,
+	}
 	for v, u := range map[string]*url.URL{"A": cfg.Stable, "B": cfg.Candidate} {
 		p := httputil.NewSingleHostReverseProxy(u)
 		p.Transport = tr
@@ -98,6 +123,12 @@ func (s *statusWriter) Flush() {
 	}
 }
 
+// StoreErrors is the number of failed store writes so far.
+func (r *Router) StoreErrors() int64 { return r.storeErrors.Load() }
+
+// ServeHTTP routes one request: a forced variant records nothing; otherwise it picks stable or
+// candidate by the routing table, proxies, feeds the canary window, and in a running A/B
+// experiment records the exposure or conversion.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if f := req.Header.Get("X-Force-Variant"); f == "A" || f == "B" {
 		r.proxies[f].ServeHTTP(w, req) // test traffic: record nothing
@@ -106,13 +137,13 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	t := r.Table()
 	variant, uid := "A", ""
 	switch t.Mode {
-	case "bluegreen":
+	case ModeBlueGreen:
 		if t.Weight == 100 {
 			variant = "B"
 		}
-	case "canary":
+	case ModeCanary:
 		variant = r.byRequest(t.Weight)
-	case "ab":
+	case ModeAB:
 		uid = r.uid(w, req)
 		if t.Split == "request" {
 			variant = r.byRequest(t.Weight)
@@ -130,8 +161,10 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if r.cfg.OnRouted != nil {
 		r.cfg.OnRouted(variant, sw.status, latency)
 	}
-	if t.Mode == "ab" && r.cfg.Tracker.Status() == abtest.Running {
-		r.recordAB(req.Context(), req, t.ExperimentID, uid, variant)
+	// The id check closes the gap between the table and the tracker moving to a new experiment:
+	// a request routed under the old id must not count in the new one.
+	if t.Mode == ModeAB && t.ExperimentID != "" && r.cfg.Tracker.RunningID() == t.ExperimentID {
+		r.recordAB(req, t.ExperimentID, uid, variant)
 	}
 }
 
@@ -144,21 +177,31 @@ func (r *Router) byRequest(weight int) string {
 
 // uid reads the uid cookie, or makes one and sets it on the response.
 func (r *Router) uid(w http.ResponseWriter, req *http.Request) string {
-	if c, err := req.Cookie("uid"); err == nil && c.Value != "" {
+	if c, err := req.Cookie("uid"); err == nil && validUID.MatchString(c.Value) {
 		return c.Value
 	}
 	b := make([]byte, 6)
-	rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // never happens since Go 1.24: crypto/rand.Read crashes the program itself
+	}
 	uid := "v-" + hex.EncodeToString(b)
 	http.SetCookie(w, &http.Cookie{Name: "uid", Value: uid, Path: "/", MaxAge: 31536000, SameSite: http.SameSiteLaxMode})
 	return uid
 }
 
 // recordAB stores an exposure for GET / and a conversion for POST /buy, counting only new rows.
-func (r *Router) recordAB(ctx context.Context, req *http.Request, expID, uid, variant string) {
+func (r *Router) recordAB(req *http.Request, expID, uid, variant string) {
+	// Detached from the client: a hang-up after the response must not lose the row.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), storeTimeout)
+	defer cancel()
 	switch {
 	case req.Method == http.MethodGet && req.URL.Path == "/":
-		if ins, err := r.cfg.Store.RecordExposure(ctx, uid, expID, variant); err == nil && ins {
+		ins, err := r.cfg.Store.RecordExposure(ctx, uid, expID, variant)
+		if err != nil {
+			r.storeFailed(err)
+			return
+		}
+		if ins {
 			r.cfg.Tracker.AddExposure(variant)
 			if r.cfg.OnExposure != nil {
 				r.cfg.OnExposure(uid, variant)
@@ -166,11 +209,26 @@ func (r *Router) recordAB(ctx context.Context, req *http.Request, expID, uid, va
 		}
 	case req.Method == http.MethodPost && req.URL.Path == "/buy":
 		// The exposure row's variant wins: with split=request this request may have gone elsewhere.
-		if v, ins, err := r.cfg.Store.RecordConversion(ctx, uid, expID); err == nil && ins {
+		v, ins, err := r.cfg.Store.RecordConversion(ctx, uid, expID)
+		if err != nil {
+			r.storeFailed(err)
+			return
+		}
+		if ins {
 			r.cfg.Tracker.AddConversion(v)
 			if r.cfg.OnConversion != nil {
 				r.cfg.OnConversion(uid, v)
 			}
 		}
+	}
+}
+
+// storeFailed counts a failed write and logs it at most once every 10 s.
+func (r *Router) storeFailed(err error) {
+	r.storeErrors.Add(1)
+	now := time.Now().UnixNano()
+	last := r.lastErrorLog.Load()
+	if now-last >= int64(10*time.Second) && r.lastErrorLog.CompareAndSwap(last, now) {
+		log.Printf("store write failed: %v", err)
 	}
 }

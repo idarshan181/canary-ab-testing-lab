@@ -1,7 +1,6 @@
 package router
 
 import (
-	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -10,7 +9,10 @@ import (
 
 // Test 22: 5% candidate errors at the 25% step trip the rollback on the first window.
 func TestCanaryRollbackEndToEnd(t *testing.T) {
-	f := newFixture(t, rand.Float64, 20) // every 20th candidate request fails
+	// Scripted: every 4th request goes to B (0.1 < 0.25), so B gets 1,000 of 4,000.
+	i := 0
+	pattern := []float64{0.1, 0.5, 0.6, 0.9}
+	f := newFixture(t, func() float64 { i++; return pattern[i%4] }, 20) // every 20th candidate request fails
 	f.r.SetTable(Table{Mode: "canary", Weight: 25})
 	cfg := canary.DefaultConfig()
 	st := canary.State{Status: canary.Running, StepIndex: 2}

@@ -172,7 +172,8 @@ func TestStartValidates(t *testing.T) {
 		{"weight 100", Config{ID: "e", Weight: 100, PA: 0.1, PB: 0.12}},
 		{"pA 0", Config{ID: "e", Weight: 50, PA: 0, PB: 0.12}},
 		{"pA 0.99", Config{ID: "e", Weight: 50, PA: 0.99, PB: 0.12}},
-		{"pB 1", Config{ID: "e", Weight: 50, PA: 0.1, PB: 1}},
+		{"pB 1.5", Config{ID: "e", Weight: 50, PA: 0.1, PB: 1.5}},
+		{"pB negative", Config{ID: "e", Weight: 50, PA: 0.1, PB: -0.1}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
