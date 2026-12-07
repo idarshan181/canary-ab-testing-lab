@@ -1,20 +1,27 @@
-// Command router sits in front of stable and candidate. Stub for T0; T8 replaces it.
+// Command router sits in front of stable and candidate: the traffic plane on :8080 and the
+// control plane (API, SSE, dashboard files) on :9000.
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
-)
+	"os/signal"
+	"time"
 
-const stubMetrics = `{"routing":{"mode":"canary","weight":0,"experimentId":"","split":"user"},` +
-	`"load":{"rps":0,"users":20000,"sent":0,"dropped":0},` +
-	`"faults":{"candidateErrorRate":0,"candidateExtraLatencyMs":0},` +
-	`"canary":{"status":"idle","ladder":[1,5,25,50,100],"stepIndex":0,"held":0,"holdWindows":3,"minRequests":200,"windowSeconds":10,"errMargin":0.01,"p95Factor":1.5,"windows":[]},` +
-	`"ab":{"experimentId":"","status":"idle","weight":50,"split":"user","pA":0.1,"pB":0.12,"peeking":false,"nA":0,"xA":0,"nB":0,"xB":0,"rateA":0,"rateB":0,"lift":0,"z":0,"p":1,"ciLow":0,"ciHigh":0,"requiredN":3841,"verdict":"Not enough data","peekVerdict":"","fixedVerdict":"",` +
-	`"aa":{"running":false,"runsWanted":0,"runsDone":0,"peekFalseWinners":0,"fixedFalseWinners":0}}}`
+	"canarylab/internal/abtest"
+	"canarylab/internal/api"
+	"canarylab/internal/canary"
+	"canarylab/internal/events"
+	"canarylab/internal/loadgen"
+	"canarylab/internal/router"
+	"canarylab/internal/store/pgstore"
+	"canarylab/internal/window"
+)
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
@@ -24,29 +31,120 @@ func main() {
 		}
 		os.Exit(0)
 	}
-	stable, err := url.Parse(os.Getenv("STABLE_URL"))
-	if err != nil || stable.Host == "" {
-		fmt.Fprintln(os.Stderr, "STABLE_URL must be a URL")
-		os.Exit(1)
-	}
-	go func() {
-		if err := http.ListenAndServe(":8080", httputil.NewSingleHostReverseProxy(stable)); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-	}()
-	mux := http.NewServeMux()
-	mux.Handle("/", http.FileServer(http.Dir("/viz")))
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"status":"ok"}`)
-	})
-	mux.HandleFunc("GET /api/metrics", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, stubMetrics)
-	})
-	if err := http.ListenAndServe(":9000", mux); err != nil {
+	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := loadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	st, err := connectStore(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	hub := events.NewHub()
+	win := window.New()
+	tracker := abtest.New(func(id, verdict string) {
+		hub.Publish("verdict", map[string]string{"experimentId": id, "verdict": verdict})
+	})
+	rt := router.New(router.Config{
+		Stable: cfg.StableURL, Candidate: cfg.CandidateURL, Store: st, Window: win, Tracker: tracker,
+		Rand: rand.Float64,
+		OnRouted: func(variant string, status int, latency time.Duration) {
+			hub.PublishSampled("routed", map[string]any{"variant": variant, "status": status, "ms": float64(latency.Microseconds()) / 1000})
+		},
+		OnExposure: func(uid, variant string) {
+			hub.PublishSampled("exposure", map[string]string{"uid": uid, "variant": variant})
+		},
+		OnConversion: func(uid, variant string) {
+			hub.PublishSampled("conversion", map[string]string{"uid": uid, "variant": variant})
+		},
+	})
+
+	load := loadgen.New(loadgen.Config{
+		BaseURL: "http://127.0.0.1:8080",
+		Params: func() loadgen.Params {
+			t, c := rt.Table(), tracker.Config()
+			return loadgen.Params{Mode: t.Mode, ExperimentID: t.ExperimentID, PA: c.PA, PB: c.PB}
+		},
+	})
+
+	ccfg := canary.DefaultConfig()
+	ccfg.HoldWindows, ccfg.MinRequests = cfg.HoldWindows, cfg.MinCanaryRequests
+	srv := api.New(api.Config{
+		Router: rt, Window: win, Tracker: tracker, Load: load, Hub: hub, Canary: ccfg, WindowSeconds: cfg.WindowSeconds,
+		TrafficURL: "http://127.0.0.1:8080",
+		SetFaults:  candidateFaults(cfg.CandidateURL.String()),
+	})
+
+	mux := http.NewServeMux()
+	mux.Handle("/api/", srv.Handler())
+	mux.Handle("/", http.FileServer(http.Dir("/viz")))
+
+	go load.Run(ctx)
+	go srv.Run(ctx)
+
+	// No write timeout: SSE streams stay open.
+	traffic := &http.Server{Addr: ":8080", Handler: rt, ReadHeaderTimeout: 5 * time.Second}
+	control := &http.Server{Addr: ":9000", Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	errc := make(chan error, 2)
+	go func() { errc <- traffic.ListenAndServe() }()
+	go func() { errc <- control.ListenAndServe() }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		traffic.Shutdown(shutdown)
+		control.Shutdown(shutdown)
+		return nil
+	}
+}
+
+// connectStore retries for a while: Postgres may still be starting even when compose says it is up.
+func connectStore(ctx context.Context, url string) (*pgstore.Store, error) {
+	var err error
+	for i := 0; i < 15; i++ {
+		var s *pgstore.Store
+		if s, err = pgstore.New(ctx, url); err == nil {
+			return s, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return nil, fmt.Errorf("DATABASE_URL: %w", err)
+}
+
+// candidateFaults returns the SetFaults seam: POST {base}/admin/faults on the candidate app.
+func candidateFaults(base string) func(context.Context, float64, int) error {
+	client := &http.Client{Timeout: 3 * time.Second}
+	return func(ctx context.Context, rate float64, extraMs int) error {
+		body, _ := json.Marshal(map[string]any{"errorRate": rate, "extraLatencyMs": extraMs})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/admin/faults", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("candidate answered %d", resp.StatusCode)
+		}
+		return nil
 	}
 }

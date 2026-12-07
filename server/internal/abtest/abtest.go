@@ -224,6 +224,13 @@ func (t *Tracker) FinishRun() bool {
 	return true
 }
 
+// Config returns the running or last experiment's config; the load generator reads it per visit.
+func (t *Tracker) Config() Config {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.cfg
+}
+
 // Status returns Idle, Running or Done without computing statistics; the router calls it per request.
 func (t *Tracker) Status() string {
 	t.mu.Lock()

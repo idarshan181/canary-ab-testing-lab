@@ -35,6 +35,8 @@ type Config struct {
 	Rand              func() float64
 	// OnRouted is called after every non-forced request (the caller samples it).
 	OnRouted func(variant string, status int, latency time.Duration)
+	// OnExposure and OnConversion are called for each new row (may be nil).
+	OnExposure, OnConversion func(uid, variant string)
 }
 
 // Router is an http.Handler for the traffic plane.
@@ -48,8 +50,12 @@ type Router struct {
 // New builds a Router starting in blue-green mode on stable.
 func New(cfg Config) *Router {
 	r := &Router{cfg: cfg, table: Table{Mode: "bluegreen", Split: "user"}, proxies: map[string]*httputil.ReverseProxy{}}
+	// The default transport keeps 2 idle connections per host; at thousands of requests a second
+	// that means a new TCP connection for almost every request.
+	tr := &http.Transport{MaxIdleConns: 1024, MaxIdleConnsPerHost: 512, IdleConnTimeout: 90 * time.Second}
 	for v, u := range map[string]*url.URL{"A": cfg.Stable, "B": cfg.Candidate} {
 		p := httputil.NewSingleHostReverseProxy(u)
+		p.Transport = tr
 		// Set (not Add) so the app's own X-Variant header is replaced, not doubled.
 		p.ModifyResponse = func(resp *http.Response) error { resp.Header.Set("X-Variant", v); return nil }
 		p.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
@@ -154,11 +160,17 @@ func (r *Router) recordAB(ctx context.Context, req *http.Request, expID, uid, va
 	case req.Method == http.MethodGet && req.URL.Path == "/":
 		if ins, err := r.cfg.Store.RecordExposure(ctx, uid, expID, variant); err == nil && ins {
 			r.cfg.Tracker.AddExposure(variant)
+			if r.cfg.OnExposure != nil {
+				r.cfg.OnExposure(uid, variant)
+			}
 		}
 	case req.Method == http.MethodPost && req.URL.Path == "/buy":
 		// The exposure row's variant wins: with split=request this request may have gone elsewhere.
 		if v, ins, err := r.cfg.Store.RecordConversion(ctx, uid, expID); err == nil && ins {
 			r.cfg.Tracker.AddConversion(v)
+			if r.cfg.OnConversion != nil {
+				r.cfg.OnConversion(uid, v)
+			}
 		}
 	}
 }
