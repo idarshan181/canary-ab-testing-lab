@@ -1,10 +1,14 @@
-// Command app is the shop page behind the router. Stub for T0; T3 replaces it.
+// Command app is the shop page behind the router. VARIANT is A (stable) or B (candidate).
 package main
 
 import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
+	"time"
+
+	"canarylab/internal/appserver"
 )
 
 func main() {
@@ -16,16 +20,28 @@ func main() {
 		os.Exit(0)
 	}
 	variant := os.Getenv("VARIANT")
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"status":"ok"}`)
-	})
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Variant", variant)
-		fmt.Fprintf(w, "<!doctype html><title>Desk lamp</title><p>Variant %s</p>", variant)
-	})
-	if err := http.ListenAndServe(":8080", mux); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+	if variant != "A" && variant != "B" {
+		fatal("VARIANT must be A or B, got %q", variant)
 	}
+	latencyMs := 20
+	if v := os.Getenv("BASE_LATENCY_MS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			fatal("BASE_LATENCY_MS must be a non-negative integer, got %q", v)
+		}
+		latencyMs = n
+	}
+	h := appserver.New(appserver.Config{
+		Variant:     variant,
+		BaseLatency: time.Duration(latencyMs) * time.Millisecond,
+		Jitter:      10 * time.Millisecond,
+	})
+	if err := http.ListenAndServe(":8080", h); err != nil {
+		fatal("%v", err)
+	}
+}
+
+func fatal(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	os.Exit(1)
 }
