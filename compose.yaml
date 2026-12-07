@@ -1,4 +1,8 @@
 name: canary-ab-testing-lab
+
+x-app-env: &app-env
+  BASE_LATENCY_MS: ${BASE_LATENCY_MS:-20}
+
 services:
   postgres:
     image: postgres:18-alpine
@@ -16,11 +20,50 @@ services:
       timeout: 3s
       retries: 20
 
-  # Uncomment when the brief needs it.
-  # redis:
-  #   image: redis:7-alpine
-  #   ports:
-  #     - "127.0.0.1:${REDIS_PORT:-6314}:6379"
+  stable:
+    build:
+      context: server
+      target: app
+    image: canary-ab-app:latest
+    pull_policy: build
+    environment:
+      <<: *app-env
+      VARIANT: A
+
+  # Reuses the image stable builds.
+  candidate:
+    image: canary-ab-app:latest
+    pull_policy: never
+    depends_on: [stable]
+    environment:
+      <<: *app-env
+      VARIANT: B
+
+  router:
+    build:
+      context: server
+      target: router
+    image: canary-ab-router:latest
+    pull_policy: build
+    environment:
+      STABLE_URL: http://stable:8080
+      CANDIDATE_URL: http://candidate:8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app}@postgres:5432/${POSTGRES_DB:-app}
+      WINDOW_SECONDS: ${WINDOW_SECONDS:-10}
+      HOLD_WINDOWS: ${HOLD_WINDOWS:-3}
+      MIN_CANARY_REQUESTS: ${MIN_CANARY_REQUESTS:-200}
+    ports:
+      - "127.0.0.1:${API_PORT:-8014}:9000"
+      - "127.0.0.1:${TRAFFIC_PORT:-9140}:8080"
+    volumes:
+      - ./viz:/viz:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      stable:
+        condition: service_healthy
+      candidate:
+        condition: service_healthy
 
 volumes:
   pgdata:

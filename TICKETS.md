@@ -12,15 +12,15 @@ Run mode: two lanes. Lane A is the backend chain T1 to T8, in order. Lane B is T
 
 | # | Ticket | Blocked by | Lane | Status | Commit |
 |---|---|---|---|---|---|
-| T0 | Scaffold | none | – | todo | |
-| T1 | Bucketing (pure) | T0 | A | todo | |
-| T2 | Statistics (pure) | T0 | A | todo | |
-| T3 | App service | T0 | A | todo | |
-| T4 | Window recorder and canary rule | T0 | A | todo | |
-| T5 | A/B tracker and A/A tally | T2 | A | todo | |
-| T6 | Router on fakes | T1, T4, T5 | A | todo | |
-| T7 | Postgres store and integration test | T6 | A | todo | |
-| T8 | Load generator, API, SSE, wiring | T3, T7 | A | todo | |
+| T0 | Scaffold | none | – | done | a801d61 |
+| T1 | Bucketing (pure) | T0 | A | done | 2343347 |
+| T2 | Statistics (pure) | T0 | A | done | 081b55f |
+| T3 | App service | T0 | A | done | beaf066 |
+| T4 | Window recorder and canary rule | T0 | A | done | 9069352 |
+| T5 | A/B tracker and A/A tally | T2 | A | done | 0aa4730 |
+| T6 | Router on fakes | T1, T4, T5 | A | done | e61f80a |
+| T7 | Postgres store and integration test | T6 | A | done | 202458a |
+| T8 | Load generator, API, SSE, wiring | T3, T7 | A | done | c48cad7 |
 | T9 | Visualiser | T0 | B | todo | |
 
 ## What each ticket delivers
@@ -54,5 +54,14 @@ Done when `make up` reports all four services healthy, `curl localhost:8014/api/
 **T9 Visualiser.** `viz/index.html`, `app.js`, `style.css`, plain JS, no build step. Everything in PLAN.md's Visualiser section. Built against `tests/mock/server.mjs` (Node, no dependencies, port 5114). Done when the brief's walkthrough 1–5 works on the mock at desktop width and 390 px.
 
 ## Notes
+
+- T1: bucket.Hash(exp, uid) uint32, bucket.Bucket(exp, uid) int, bucket.Assign(exp, uid, weight) (variant, hash, bucket); B when bucket < weight.
+- T2: stats.ZTest(nA,xA,nB,xB) Result (fields NA,XA,NB,XB,RateA,RateB,Lift=RateB-RateA,Z,P,CILow,CIHigh), stats.RequiredN(baseline,mde,alpha,power) int, stats.Verdict(r, requiredN) string; consts stats.NotEnoughData/BWins/AWins/NoDifference.
+- T3: appserver.New(appserver.Config{Variant,BaseLatency,Jitter,Sleep,Rand}) http.Handler; Sleep/Rand nil default to time.Sleep/rand.Float64. POST /admin/faults {errorRate,extraLatencyMs}: omitted fields keep value, invalid is 400 (plain text); X-Variant set on every response incl. /health. cmd/app reads VARIANT (A|B, required), BASE_LATENCY_MS (default 20), jitter fixed +/-10 ms.
+- T4: window.New() *Recorder; Record(variant "A"|"B", latency, isErr); Close(at) Window{At,Stable,Candidate window.Stats{Requests,Errors,ErrorRate,P95Ms}} with JSON tags matching the contract (no decision field: T8 wraps it). canary.DefaultConfig(), canary.Start(cfg) (State, Decision), canary.Abort(st), canary.Evaluate(cfg, st, w); consts Idle/Running/Complete/RolledBack/Aborted and None/Wait/Hold/Promote/Rollback; Decision.Weight is the resulting candidate weight (0 after rollback/abort, 100 when complete); State has JSON tags status/stepIndex/held. Error-margin compare has a 1e-9 epsilon so exactly +1 pp holds.
+- T5: abtest.New(onVerdict func(experimentID, verdict string)) *Tracker; Start(Config{ID,Weight,PA,PB,Split}), Stop() (running->idle, counts kept), AddExposure(v), AddConversion(v), SetPeeking(bool), Snapshot() abtest.Snapshot (JSON = ab block incl. nested aa; z/p/CI computed live from current counts; extra Looks field is json:"-"). Status consts abtest.Idle/Running/Done. A/A: StartAA(runs) resets tally and sets running; T8 loop per run calls Start (tally survives), waits for Snapshot().Status==Done, then FinishRun() (counts peek/fixed false winner once, clears aa.running after the last run); StopAA() on /api/ab/start or abort. Callback runs outside the lock; displayed verdict starts at "Not enough data" on Start without an event. Ambiguity: PeekVerdict can latch before requiredN and keeps once set; status done freezes counters but T6 must also stop recording when Status==Done.
+- T6: store.Store{RecordExposure, RecordConversion} (variant only meaningful when inserted); memstore.New(); storetest.Run(t, func(*testing.T) store.Store) for adapters. router.New(router.Config{Stable, Candidate *url.URL, Store, Window *window.Recorder, Tracker *abtest.Tracker, Rand func() float64, OnRouted func(variant, status, latency)}); Router is an http.Handler with Table()/SetTable(router.Table{Mode,Weight,ExperimentID,Split}) (JSON tags match routing block). Router records only non-forced requests; A/B exposure/conversion only while Tracker.Status()==Running (added abtest.Tracker.Status()). Cookie uid made with crypto/rand, so Config.Rand is called once per canary or split=request decision only. Unreachable backend gives 502 + X-Variant and counts as a window error.
+- T7: pgstore.New(ctx, databaseURL) (*Store, error) creates schema if missing; Close(); Pool() for raw SQL. Integration tests (build tag integration) start one postgres:18-alpine container and a fresh database per test; make test-int takes about 4 s. go.mod now has pgx v5 and testcontainers-go (test only).
+- T8: loadgen.New(Config{BaseURL,Client,Params,Tick,MaxInflight}) Gen: Set/Stats/Run, loadgen.Draw(exp, uid). events.NewHub(): Subscribe/Publish/PublishSampled/ServeSSE. api.New(api.Config{Router,Window,Tracker,Load,Hub,Canary,WindowSeconds,SetFaults,TrafficURL,Client,Now,AAPoll}): Handler() serves /api/*, Tick(at) is the window step (only Promote/Rollback touch the routing weight), Run(ctx) = window + 1 s metrics tickers, Metrics(). /api/mode, /api/ab/start, /api/ab/aa abort a running canary or reset any other canary state to idle; /api/mode and /api/ab/start also stop the runner. pA must be in (0, 0.98], pB in (0, 1); required body fields: mode and weight, split, on. Router got OnExposure/OnConversion callbacks and its own http.Transport (default keeps 2 idle conns per host: at 3000 rps the router saturated at 350% CPU with multi-second latency; with 512 idle conns it uses about 65% CPU). abtest got Config() and Status(). Real stack at 3000 rps (6 cores, WSL): p95 about 30 ms for both versions per 10 s window (stable 29.7k requests, candidate 295 at 1%), router ~66% CPU, stable app ~26%, no drops; stepIndex 1 after ~30 s; A/B with 3000 rps reaches 3841 per variant in under 8 s (3865 A, 4035 B, 916 conversions in Postgres). /api/bucket visits use the traffic listener so they record real exposures.
 
 ## Review
