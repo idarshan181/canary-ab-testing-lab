@@ -13,7 +13,7 @@ Run mode: two lanes. Lane A is the backend chain T1 to T8, in order. Lane B is T
 | # | Ticket | Blocked by | Lane | Status | Commit |
 |---|---|---|---|---|---|
 | T0 | Scaffold | none | – | done | a801d61 |
-| T1 | Bucketing (pure) | T0 | A | todo | |
+| T1 | Bucketing (pure) | T0 | A | done | 2343347 |
 | T2 | Statistics (pure) | T0 | A | todo | |
 | T3 | App service | T0 | A | todo | |
 | T4 | Window recorder and canary rule | T0 | A | todo | |
@@ -54,5 +54,7 @@ Done when `make up` reports all four services healthy, `curl localhost:8014/api/
 **T9 Visualiser.** `viz/index.html`, `app.js`, `style.css`, plain JS, no build step. Everything in PLAN.md's Visualiser section. Built against `tests/mock/server.mjs` (Node, no dependencies, port 5114). Done when the brief's walkthrough 1–5 works on the mock at desktop width and 390 px.
 
 ## Notes
+
+- T1: bucket.Hash(exp, uid) uint32, bucket.Bucket(exp, uid) int, bucket.Assign(exp, uid, weight) (variant, hash, bucket); B when bucket < weight.
 
 ## Review
