@@ -25,8 +25,10 @@ input[aria-invalid=true] { border-color: var(--bad); }
 .btn { font: inherit; font-size: 15px; padding: 7px 14px; border: 1px solid #8a94a3; border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer; transition: background-color var(--t), border-color var(--t), color var(--t); }
 .btn:hover { border-color: var(--ink); }
 .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
-.btn.toggle[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
-.btn.toggle[aria-pressed=true]::before { content: "✓ "; }
+/* a switch, so an "on" toggle never reads as a filled primary button */
+.btn.toggle::before { content: ""; display: inline-block; width: 28px; height: 16px; margin-right: 8px; border-radius: 8px; vertical-align: -2px; background: radial-gradient(circle, #fff 5px, transparent 6px) 0 0 / 16px 16px no-repeat #6b7582; transition: background-position var(--t), background-color var(--t); }
+.btn.toggle[aria-pressed=true] { border-color: var(--ink); }
+.btn.toggle[aria-pressed=true]::before { background-position: 12px 0; background-color: var(--ink); }
 .stat { display: flex; flex-direction: column; line-height: 1.1; }
 .k { font-size: 14px; color: var(--mute); }
 .num, .bignum b, .tally b { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -45,12 +47,13 @@ p.hint { margin: 6px 0 12px; }
 .traffic-head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .weight { font-size: 48px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .bar { position: relative; display: flex; height: 64px; margin-top: 8px; border-radius: 8px; overflow: hidden; background: #eef0f3; }
-.seg { display: flex; align-items: center; justify-content: center; overflow: hidden; white-space: nowrap; color: #fff; font-size: 14px; font-weight: 600; min-width: 0; transition: flex-basis var(--t) ease; }
+/* label strip on top, dot lane below it: dots never cover a label */
+.seg { display: flex; align-items: flex-start; padding-top: 6px; justify-content: center; overflow: hidden; white-space: nowrap; color: #fff; font-size: 14px; font-weight: 600; min-width: 0; transition: flex-basis var(--t) ease; }
 .seg.stable { background: var(--stable); flex: 1 1 100%; }
 .seg.cand { background: var(--cand); flex: 0 0 0%; }
 .seg.thin span { display: none; }
 .dots { position: absolute; inset: 0; pointer-events: none; }
-.dot { position: absolute; top: 50%; left: 0; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 2px var(--ink); background: var(--stable); }
+.dot { position: absolute; top: 45px; left: 0; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 2px var(--ink); background: var(--stable); }
 .dot.B { background: var(--cand); }
 .dot.err { background: var(--bad); }
 
@@ -87,6 +90,7 @@ svg text { fill: var(--mute); }
 .ln.stable { stroke: var(--stable); }
 .ln.cand { stroke: var(--cand); stroke-dasharray: 9 4; }
 .ln.thr { stroke: var(--bad); stroke-dasharray: 2 4; stroke-width: 2.5; }
+.ln.thr.faint { opacity: .45; }
 .last { fill: var(--accent); animation: pulse 600ms ease-out; transform-box: fill-box; transform-origin: center; }
 @keyframes pulse { from { transform: scale(3); opacity: .2; } to { transform: scale(1); opacity: 1; } }
 .legend { font-size: 14px; color: var(--mute); margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
@@ -97,9 +101,12 @@ svg text { fill: var(--mute); }
 .log { list-style: none; padding: 0; margin: 8px 0 0; max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 .log:empty::before { content: "No events yet"; display: block; padding: 8px 12px; color: var(--mute); font-size: 14px; }
 .log li { padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: 14px; }
-.log li.rolled_back { color: var(--bad); font-weight: 600; }
+.log li.rolled_back { color: var(--bad); }
 .flash { animation: flash 600ms ease-out; }
-@keyframes flash { from { box-shadow: inset 0 0 0 200px var(--accent-soft), 0 0 0 6px var(--accent-soft); } to { box-shadow: inset 0 0 0 200px transparent, 0 0 0 0 transparent; } }
+@keyframes flash { from { box-shadow: 0 0 0 5px var(--accent); } to { box-shadow: 0 0 0 5px transparent; } }
+/* rows sit in a scroll box that would clip an outer ring */
+.log .flash { animation-name: flash-row; }
+@keyframes flash-row { from { background-color: var(--accent-soft); } }
 
 .variants { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .variant { border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
@@ -113,7 +120,7 @@ dl > div { min-width: 0; }
 dt { font-size: 14px; color: var(--mute); }
 dd { margin: 0; }
 .verdict-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 16px 0 8px; }
-.verdict { font-size: 28px; font-weight: 800; padding: 4px 16px; border-radius: 8px; background: #eceff3; color: var(--mute); transition: background-color var(--t), color var(--t); }
+.verdict { font-size: 28px; font-weight: 800; padding: 4px 16px; border-radius: 8px; background: #eceff3; color: var(--mute); } /* colours snap: a cross-fade hides the text midway; the ring animates */
 .verdict[data-verdict$=wins] { background: var(--good); color: #fff; }
 .verdict[data-verdict="No difference"] { background: #dbe0e7; color: var(--ink); }
 .ci { fill: var(--mute); transition: x var(--t) ease, width var(--t) ease, fill var(--t); }
@@ -143,7 +150,14 @@ dd { margin: 0; }
   .inspector, .events { margin-left: 12px; margin-right: 12px; }
   .variants { grid-template-columns: 1fr; gap: 12px; }
   .weight { font-size: 40px; }
-  .load input { width: 90px; }
+  .load { display: grid; grid-template-columns: 1fr 1fr; align-items: start; width: 100%; }
+  .load label { flex-wrap: wrap; }
+  .load input { flex: 1; }
+  #load-error { grid-column: 1 / -1; }
+  .ladder { flex-wrap: nowrap; gap: 6px; }
+  .ladder li { flex: 1 1 0; display: grid; place-items: center; min-width: 0; padding: 8px 0; font-size: 16px; }
+  .ladder li.current { flex: 0 0 auto; min-width: 72px; font-size: 28px; }
+  .sw { margin-left: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }

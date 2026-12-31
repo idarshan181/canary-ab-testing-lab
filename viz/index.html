@@ -80,7 +80,7 @@
         <div class="legend">
           <span class="sw stable"></span> stable
           <span class="sw cand"></span> candidate
-          <span class="sw thr"></span> rollback threshold
+          <span class="sw thr"></span> threshold
         </div>
       </section>
 
@@ -139,6 +139,7 @@
           <span class="need-load hint">Start load first</span>
           <span id="ab-error" class="err" role="alert"></span>
         </div>
+        <p id="ab-rps-hint" class="hint">At 3,000 rps a test ends in about 3 seconds. Set 500 to 1,000 rps to watch it run.</p>
         <div id="aa-tally" class="tally" data-runs-done="0">Run A/A ×20 to see the tally</div>
       </section>
     </main>
@@ -151,11 +152,12 @@
         <button id="inspect-visit" class="btn">Visit 10 times</button>
         <span id="inspect-error" class="err" role="alert"></span>
       </div>
-      <dl>
-        <div><dt>hash</dt><dd id="inspect-hash" class="num">-</dd></div>
-        <div><dt>bucket</dt><dd id="inspect-bucket" class="num">-</dd></div>
-        <div><dt>weight</dt><dd id="inspect-weight" class="num">-</dd></div>
-        <div><dt>variant</dt><dd id="inspect-variant" class="num">-</dd></div>
+      <p id="inspect-empty" class="hint">Inspect a user to see their bucket</p>
+      <dl id="inspect-result" hidden>
+        <div><dt>hash</dt><dd id="inspect-hash" class="num"></dd></div>
+        <div><dt>bucket</dt><dd id="inspect-bucket" class="num"></dd></div>
+        <div><dt>weight</dt><dd id="inspect-weight" class="num"></dd></div>
+        <div><dt>variant</dt><dd id="inspect-variant" class="num"></dd></div>
       </dl>
       <div id="inspect-chips" class="chips" role="group" aria-label="Variant seen on each visit"></div>
     </section>

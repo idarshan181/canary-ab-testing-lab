@@ -13,6 +13,7 @@
  *       #aa-tally[data-runs-done]; ".need-load" hints ("Start load first") show while load.rps is 0
  *  inspector (visible on every tab): #inspector #inspect-uid #inspect-btn #inspect-visit #inspect-hash
  *       #inspect-bucket #inspect-weight #inspect-variant #inspect-chips (.chip) #inspect-error
+ *       #inspect-empty shows until the first result, then #inspect-result
  *  event log (all tabs, newest first, max 200): #log (li)
  * POST/GET 400 {error, field}: the message shows in a role=alert span after the input with matching
  * data-field (that input gets aria-invalid and aria-describedby), else in the group's .err element. */
@@ -110,6 +111,7 @@
   async function inspect(visits) {
     const j = await call('GET', `/api/bucket?uid=${encodeURIComponent($('inspect-uid').value)}&visits=${visits}`, undefined, $('inspector'), $('inspect-error'));
     if (!j) return;
+    $('inspect-empty').hidden = true; $('inspect-result').hidden = false;
     setText('inspect-hash', j.hash); setText('inspect-bucket', j.bucket); setText('inspect-weight', j.weight); setText('inspect-variant', j.variant);
     const chips = $('inspect-chips'); chips.textContent = '';
     (j.visits || []).forEach((v) => { const c = document.createElement('span'); c.className = 'chip ' + v; c.textContent = v; chips.append(c); });
@@ -183,7 +185,8 @@
 
   // pick(v) reads the value, thr(stableValue) the rollback threshold. A version with 0 requests breaks the line.
   function drawChart(svg, c, pick, thr, label) {
-    const W = Math.round(svg.clientWidth) || 360, H = 190, L = 52, R = 12, T = 12, B = 28;
+    const W = Math.round(svg.clientWidth) || 360, H = 190, L = 52, R = 20, // R fits the pulse at 3x radius
+      T = 12, B = 28;
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.replaceChildren();
     const wins = c.windows || [];
     const val = (w, who) => (w[who].requests > 0 ? pick(w[who]) : null);
@@ -197,6 +200,14 @@
     txt(svg, L - 6, T + 12, label(max), 'end'); txt(svg, L - 6, H - B, '0', 'end');
     txt(svg, L, H - 6, 'older'); txt(svg, W - R, H - 6, 'now', 'end');
     if (!wins.length) { txt(svg, W / 2, H / 2, 'no windows yet', 'middle'); return; }
+    // no stable traffic, no threshold: bridge those windows faintly with the nearest known value
+    const first = Th.find((v) => v !== null);
+    if (first !== undefined) {
+      let near = first;
+      const gap = Th.map((v, i) => { if (v !== null) near = v; return v === null || Th[i - 1] === null || Th[i + 1] === null ? near : null; });
+      const lead = X(0) > L ? `M${L} ${Y(first).toFixed(1)}L${X(0).toFixed(1)} ${Y(first).toFixed(1)} ` : '';
+      el('path', { class: 'ln thr faint', d: lead + path(gap) }, svg);
+    }
     el('path', { class: 'ln thr', d: path(Th) }, svg);
     el('path', { class: 'ln stable', d: path(S) }, svg);
     el('path', { class: 'ln cand', d: path(C) }, svg);
@@ -296,6 +307,8 @@
 
   // ---------- event log ----------
   function logLine(msg, cls) {
+    // only `log` messages carry a server time (UTC): stamp every row with one clock, the browser's
+    msg = `[${new Date().toLocaleTimeString('en-GB')}] ${msg.replace(/^\[\d\d:\d\d:\d\d\] /, '')}`;
     const ul = $('log'), li = document.createElement('li');
     li.className = cls || ''; li.textContent = msg; ul.prepend(li); flash(li);
     while (ul.children.length > 200) ul.lastChild.remove();
@@ -311,7 +324,7 @@
     on('routed', dot);
     on('promoted', (d) => logLine(d.message, 'promoted'));
     on('rolled_back', (d) => logLine(d.message, 'rolled_back'));
-    on('log', (d) => logLine(d.message, 'log'));
+    on('log', (d) => logLine(d.message)); // no class: 'log' is the list's own
   }
 
   let lastW = {};

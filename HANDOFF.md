@@ -78,19 +78,19 @@ Changes made during review, all recorded in [TICKETS.md](TICKETS.md#review):
 
 ## Frontend to-do (ranked)
 
-Found while driving the click flow; the screenshots were `pw/*-real-*.png` in the session scratchpad.
+Nothing is open. All 11 items found while driving the click flow are fixed in `viz/`:
 
-1. **The verdict flash hides the verdict.** The 600 ms `.flash` box-shadow overlay on `#verdict` (`viz/style.css` `.flash`, `@keyframes flash`) washes the badge text out while it plays. Flash the border or a ring instead, not an inset fill.
-2. **Dots bury the traffic-bar label.** Dots cluster over the segment label: "stable" reads as "…ble" (`#seg-stable span`, `.dot`). Put the labels above or below the bar, or keep the dots off the label strip.
-3. **The mobile header wraps raggedly.** At 390 px `.load` wraps into 3 rows, with `dropped` on its own row (`viz/style.css` `.load`, `.stat`). Use a 2×2 grid: inputs on one row, buttons and counters on the next.
-4. **Toggles look like primary buttons.** A pressed toggle (`.btn.toggle[aria-pressed=true]`, e.g. `#ab-peeking`, `#fault-errors`) is filled ink, just like `.btn.primary` (Start canary, Start test). Give toggles a switch or an outlined-check style.
-5. **The event log mixes two row styles.** `promoted`/`rolled_back` rows have no timestamp and a flat style, while `log` rows have `[HH:MM:SS]` and a border (`.log li`, `logLine` in `viz/app.js`). Use one row style and a timestamp on every row.
-6. **The chart pulse is clipped at "now".** The lavender pulse circle on the newest point is cut off at the right edge of `#chart-err` and `#chart-p95` (`@keyframes pulse`). Add right padding inside the SVG plot area.
-7. **The error-rate threshold starts mid-chart.** Windows before the stable version had traffic draw no threshold, which looks like a gap (`drawChart` threshold path in `viz/app.js`). Draw it faint for those windows, or start the x-axis at the first window with data.
-8. **The ladder wraps 3 + 2 at 390 px.** (`.ladder li` `flex: 1 1 76px`.) Use one row of 5 with smaller step text on narrow screens, keeping the current step large.
-9. **Empty inspector placeholders.** The `-` placeholders in `#inspect-hash`, `#inspect-bucket` and the rest are 28 px dashes before any inspect. Show "Inspect a user to see their bucket" instead.
-10. **No hint for watching an A/B test.** At 3,000 rps an A/B test finishes in about 3 s, too fast to watch (the hint by `#ab-start`). Suggest 500–1,000 rps for A/B in the hint, or preset the rps when the A/B tab opens.
-11. **The legend wraps at 390 px.** "rollback threshold" falls onto its own line (`.legend`). Shorten it to "threshold", or stack the legend vertically.
+1. **Verdict flash.** The flash is now an outer ring, not an inset fill. The badge colours change at once, because a cross-fade also hid the text midway. Log rows keep a soft background flash, since their scroll box would clip a ring.
+2. **Dots over the traffic-bar label.** The labels sit in a strip at the top of the bar and the dots run in a lane below it.
+3. **Mobile header.** Under 600 px the load controls are a grid of two columns and three rows: inputs, buttons, counters. Buttons and counters do not fit on one row at 390 px without shrinking the 28 px counters.
+4. **Toggles.** Each toggle is a white button with a switch in it, so it no longer looks like a primary button.
+5. **Event log rows.** Every row has the same style and an `[HH:MM:SS]` stamp. Rollback rows differ only by their red text. The stamp is the browser's local time on arrival: `promoted` and `rolled_back` events carry no time, and the server's `log` stamps are in UTC. The page strips those so that all rows use one clock.
+6. **Chart pulse.** The plot area has 20 px of right padding, enough for the pulse at its largest.
+7. **Threshold gaps.** Where the stable version had no traffic, the threshold is drawn faint at the nearest known value. It is a visual guide, not a value measured in that window.
+8. **Ladder at 390 px.** One row of five. The current step stays at 28 px and the others are 16 px.
+9. **Inspector before the first inspect.** It shows "Inspect a user to see their bucket" instead of dashes.
+10. **A/B speed hint.** A line under `#ab-start` suggests 500 to 1,000 rps. The page does not preset the rps, because the load is shared by all tabs.
+11. **Legend.** It says "threshold" and stays on one line at 390 px.
 
 ## Not done here
 
