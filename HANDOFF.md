@@ -94,5 +94,5 @@ Nothing is open. All 11 items found while driving the click flow are fixed in `v
 
 ## Not done here
 
-- Phase 3 (the walkthrough, the predictions column in PLAN.md, `docs/HOW-IT-WORKS.md`) waits for Darshan.
+- Phase 3 (the walkthrough and the predictions column in PLAN.md) waits for Darshan. The learning doc is written: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - The Lane B worktree at `.claude/worktrees/agent-a5d0aeaa9289525f3` (branch `worktree-agent-a5d0aeaa9289525f3`, merged at 5ba165e) is left in place and gitignored. Remove it with `git worktree remove` when you no longer need it.
