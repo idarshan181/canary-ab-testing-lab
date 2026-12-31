@@ -250,7 +250,7 @@ API (`internal/api`, `httptest`):
 
 End to end (headless Chromium against `make up`, scratch Playwright script, not committed, as in the sibling labs): the brief's walkthrough 1–5 at 1280 px and 390 px.
 
-1. Load 3,000 rps → Start canary → the ladder climbs to 100 % on its own (~2.5 min) with the healthy candidate.
+1. Load 3,000 rps → Start canary → the ladder climbs to 100 % on its own (~2 min) with the healthy candidate.
 2. Restart canary → at the 25 % step turn on "5% candidate errors" → `Rolled back: error rate …` within 2 windows; weight 0.
 3. A/B pA 10 %, pB 12 % → verdict `Not enough data` until both reach 3,841, then `B wins` with the CI bar right of zero. (One run; B can lose by chance about 20 % of the time at 80 % power: re-run once if so.)
 4. Inspector: `u00042` → bucket 27, 10 visits all the same. Split request → 10 visits mixed; a new A/B run's lift shrinks.

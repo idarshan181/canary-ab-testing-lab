@@ -17,7 +17,7 @@ Each step below was driven in headless Chromium against `make up`, not the mock.
 
 | Step (brief walkthrough) | Result on the real stack |
 |---|---|
-| Load 3,000 rps → Start canary | The traffic bar shows 1 % and the dots stream. The ladder lights 1 → 5 → 25 → 50 → 100 % with 3 held windows per step, then `Promoted to 100%: canary complete` (about 2.5 min). The p95 of both versions is about 30 ms in every window. |
+| Load 3,000 rps → Start canary | The traffic bar shows 1 % and the dots stream. The ladder lights 1 → 5 → 25 → 50 → 100 % with 3 held windows on each step below 100 %, then `Promoted to 100%: canary complete` (about 2 min). The p95 of both versions is about 30 ms in every window. |
 | Start canary again → at 25 % turn on "5% candidate errors" | Rolls back after one window: `Rolled back: error rate 4.9% vs 0.0%`. The 25 % step stays lit red, and the weight goes to 0 %. |
 | Abort, blue-green flip, all to stable | The status reads `aborted`. The weight goes to 100 % and back to 0 %. |
 | A/B, pA 10 %, pB 12 %, 600 rps | The verdict stays `Not enough data` while counts grow, then settles at 3,841 per variant with the progress bar full. Across 4 runs: `B wins` twice (CI 1.05 to 3.78 pt, clears zero) and `No difference` twice (CI crosses zero). That fits 80 % power: B misses about 1 run in 5. |
