@@ -2,7 +2,7 @@
 
 Brief: `docs/BRIEF.md` (copied from `documentation/briefs/14-canary-ab-testing.md` by `new-project.sh`).
 
-Language: **Go**, as the brief says. Reference repo: `github.com/DarshanGupta17/blue-green-deployment` (Python/FastAPI + nginx, Darshan's own). Brief 07 was not built, so this lab starts fresh with the brief's nginx-free Go router. Claude writes all code; Darshan does the walkthrough at the end, then we write the learning doc together.
+Language: **Go**, as the brief says. Inspired by `github.com/DarshanGupta17/blue-green-deployment` (Python/FastAPI + nginx). Brief 07 was not built, so this lab starts fresh with the brief's nginx-free Go router. Claude writes all code; Darshan does the walkthrough at the end, then we write the learning doc together.
 
 ## Core rule in my own words
 
